@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------
+   Sunny Beach Inn — street-poster design tokens
+   One palette per venue. Use: bg-sun, text-coral, bg-chili, text-magenta …
+------------------------------------------------------------------- */
+@theme {
+  --font-display: var(--font-anton), Impact, "Arial Narrow Bold", sans-serif;
+  --font-sans: var(--font-archivo), system-ui, Arial, sans-serif;
+
+  /* Sunny Beach Inn (day / main site / staff apps) */
+  --color-sun: #ffc72c;
+  --color-coral: #ff5a36;
+  --color-teal: #007a87;
+  --color-turquoise: #19c3c9;
+  --color-sand: #f6e7c8;
+  --color-ink: #0a0a0a;
+
+  /* Marhaba */
+  --color-saffron: #f2a900;
+  --color-chili: #c8361a;
+  --color-night: #14213d;
+  --color-olive: #6b7f3a;
+  --color-cream: #f5ebdc;
+
+  /* Club Inn */
+  --color-club: #0a0a0a;
+  --color-magenta: #ff1f8e;
+  --color-cyan: #00e5ff;
+  --color-acid: #e8ff00;
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-sand text-ink font-sans antialiased;
+  }
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    text-transform: uppercase;
+    letter-spacing: 0.01em;
+    line-height: 0.92;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-coral);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Hard poster shadow */
+  .poster-card {
+    border: 3px solid var(--color-ink);
+    box-shadow: 6px 6px 0 var(--color-ink);
+  }
+  .poster-btn {
+    @apply inline-flex items-center justify-center gap-2 px-5 py-3 font-display text-xl uppercase tracking-wide border-[3px] border-ink transition-transform select-none;
+    box-shadow: 4px 4px 0 var(--color-ink);
+  }
+  .poster-btn:active {
+    transform: translate(3px, 3px);
+    box-shadow: 1px 1px 0 var(--color-ink);
+  }
+  .poster-btn:disabled {
+    @apply opacity-50 cursor-not-allowed;
+  }
+
+  /* Sunburst rays */
+  .sunburst {
+    background-image: repeating-conic-gradient(from 0deg at 50% 110%, rgb(255 255 255 / 0.28) 0deg 7deg, transparent 7deg 14deg);
+  }
+  .sunburst-dark {
+    background-image: repeating-conic-gradient(from 0deg at 50% 110%, rgb(10 10 10 / 0.08) 0deg 7deg, transparent 7deg 14deg);
+  }
+  /* Halftone dots */
+  .halftone {
+    background-image: radial-gradient(rgb(10 10 10 / 0.22) 1.2px, transparent 1.6px);
+    background-size: 9px 9px;
+  }
+  .halftone-light {
+    background-image: radial-gradient(rgb(255 255 255 / 0.35) 1.2px, transparent 1.6px);
+    background-size: 9px 9px;
+  }
+  /* Moroccan 8-point star tile (Marhaba) */
+  .moroccan-tile {
+    background-color: var(--color-night);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cg fill='none' stroke='%23F2A900' stroke-width='2' opacity='.55'%3E%3Cpath d='M28 4l7 17 17 7-17 7-7 17-7-17-17-7 17-7z'/%3E%3Crect x='17' y='17' width='22' height='22' transform='rotate(45 28 28)'/%3E%3C/g%3E%3C/svg%3E");
+    background-size: 56px 56px;
+  }
+  .moroccan-tile-light {
+    background-color: var(--color-cream);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cg fill='none' stroke='%23C8361A' stroke-width='1.6' opacity='.25'%3E%3Cpath d='M28 4l7 17 17 7-17 7-7 17-7-17-17-7 17-7z'/%3E%3Crect x='17' y='17' width='22' height='22' transform='rotate(45 28 28)'/%3E%3C/g%3E%3C/svg%3E");
+    background-size: 56px 56px;
+  }
+  /* Club Inn neon + glitch */
+  .neon-magenta {
+    color: #fff;
+    text-shadow: 0 0 4px #fff, 0 0 12px var(--color-magenta), 0 0 28px var(--color-magenta), 0 0 48px var(--color-magenta);
+  }
+  .neon-cyan {
+    color: #fff;
+    text-shadow: 0 0 4px #fff, 0 0 12px var(--color-cyan), 0 0 28px var(--color-cyan);
+  }
+  .glitch {
+    position: relative;
+    text-shadow: 3px 0 var(--color-magenta), -3px 0 var(--color-cyan);
+  }
+  .scanlines {
+    background-image: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.04) 0 1px, transparent 1px 3px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes flicker {
+    0%, 19%, 21%, 23%, 25%, 54%, 56%, 100% { opacity: 1; }
+    20%, 24%, 55% { opacity: 0.55; }
+  }
+  .flicker {
+    animation: flicker 4s infinite;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

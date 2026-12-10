@@ -1,0 +1,392 @@
+// Sunny Beach Inn demo — data model.
+// Money is always stored as integer JMD (1 credit = 1 JMD).
+// Credit balances are NEVER stored: they are derived from the append-only LedgerEntry table.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
+}
+
+enum Role {
+  super_admin
+  admin
+  outlet_manager
+  gate_staff
+  outlet_staff
+}
+
+enum Venue {
+  MARHABA
+  CLUB_INN
+}
+
+/// FAMILY = "Family Pass", DAY = "Single Day Pass", BEACH = "Beach Entry" (entry only, no credits)
+enum PassType {
+  FAMILY
+  DAY
+  BEACH
+}
+
+enum BookingStatus {
+  pending_payment /// spots held while the patron pays (holdExpiresAt)
+  confirmed
+  payment_failed
+  cancelled
+}
+
+enum BookingSource {
+  online
+  comp /// created by an admin, free
+  paid_offline /// created by an admin, paid outside the system (WhatsApp/email guest lists)
+}
+
+/// pending (before the visit date / before gate) -> checked_in -> expired
+enum AccountStatus {
+  pending
+  checked_in
+  expired
+}
+
+enum LedgerType {
+  purchase
+  top_up
+  charge
+  expiry
+  adjustment
+}
+
+/// How money moved. credits = spent from the guest credit ledger.
+enum PayMethod {
+  credits
+  card /// in person: NCB card terminal
+  lynk /// online Lynk approve flow, or in person: customer scans outlet Lynk QR
+  wipay /// online card via WiPay hosted checkout
+  cash
+  comp
+  offline /// paid outside the system (manual booking)
+}
+
+enum PaymentStatus {
+  pending
+  succeeded
+  failed
+  refunded
+}
+
+enum PaymentKind {
+  booking
+  order
+  top_up
+}
+
+model User {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  name           String
+  passwordHash   String
+  role           Role
+  outletId       String? /// outlet_manager / outlet_staff home outlet
+  outlet         Outlet?  @relation(fields: [outletId], references: [id])
+  active         Boolean  @default(true)
+  sessionVersion Int      @default(0) /// bump to invalidate existing sessions
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  ordersTaken   Order[]
+  ledgerEntries LedgerEntry[]
+  activities    ActivityLog[]
+  scans         ScanLog[]
+}
+
+model Outlet {
+  id        String   @id @default(cuid())
+  slug      String   @unique /// marhaba | club-inn-bar | club-inn-night-club
+  name      String
+  venue     Venue
+  kind      String /// restaurant | bar | night_club
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  menuItems     MenuItem[]
+  staff         User[]
+  orders        Order[]
+  ledgerEntries LedgerEntry[]
+  payments      Payment[]
+  activities    ActivityLog[]
+  scans         ScanLog[]
+}
+
+model MenuItem {
+  id            String   @id @default(cuid())
+  outletId      String
+  outlet        Outlet   @relation(fields: [outletId], references: [id])
+  name          String
+  category      String
+  description   String?
+  priceJmd      Int /// price in JMD == credits
+  priceUsdCents Int? /// reference USD price from the printed menu (cents)
+  is18Plus      Boolean  @default(false) /// alcohol
+  active        Boolean  @default(true)
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  orderItems OrderItem[]
+
+  @@index([outletId, active])
+}
+
+/// Singleton row (id = 1). Editable by super_admin.
+model Settings {
+  id                   Int      @id @default(1)
+  familyPassPriceJmd   Int      @default(9000)
+  familyPassCredits    Int      @default(9000)
+  dayPassPriceJmd      Int      @default(12000)
+  dayPassCredits       Int      @default(12000)
+  beachAdultPriceJmd   Int      @default(2500)
+  beachChildPriceJmd   Int      @default(1500)
+  dailyCapacity        Int      @default(200)
+  creditExpiryTime     String   @default("17:00") /// HH:mm America/Jamaica
+  usdToJmdRate         Int      @default(160) /// ASSUMPTION — owner to confirm
+  enabledProviders     String[] @default(["wipay", "lynk"])
+  holdMinutes          Int      @default(15)
+  bookingWindowDays    Int      @default(60)
+  updatedAt            DateTime @updatedAt
+  updatedById          String?
+}
+
+model Booking {
+  id            String        @id @default(cuid())
+  ref           String        @unique /// human reference e.g. SBI-7K3Q2P
+  viewKey       String        @unique /// secret for the public confirmation page
+  passType      PassType
+  visitDate     DateTime      @db.Date
+  headcount     Int
+  adults        Int           @default(0)
+  children      Int           @default(0)
+  customerName  String
+  email         String
+  phone         String
+  amountJmd     Int /// what was charged for the pass
+  creditsJmd    Int /// credits loaded on confirmation (0 for Beach Entry)
+  status        BookingStatus @default(pending_payment)
+  source        BookingSource @default(online)
+  holdExpiresAt DateTime?
+  notes         String?
+  createdById   String?
+  paidAt        DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  account  Account?
+  payments Payment[]
+  emails   EmailLog[]
+
+  @@index([visitDate, status])
+  @@index([email])
+}
+
+/// One guest credit account per confirmed booking: one QR, one shared balance.
+model Account {
+  id            String        @id @default(cuid())
+  bookingId     String        @unique
+  booking       Booking       @relation(fields: [bookingId], references: [id])
+  token         String        @unique /// opaque 128-bit random token (base64url) encoded in the QR
+  tokenHash     String        @unique /// sha256(token) hex, used by the offline gate manifest
+  status        AccountStatus @default(pending)
+  visitDate     DateTime      @db.Date
+  checkedInAt   DateTime?
+  checkedInById String?
+  expiredAt     DateTime?
+  createdAt     DateTime      @default(now())
+
+  wristbands    Wristband[]
+  ledgerEntries LedgerEntry[]
+  orders        Order[]
+  activities    ActivityLog[]
+  scans         ScanLog[]
+
+  @@index([visitDate, status])
+}
+
+/// Pre-printed wristbands with random IDs. Linked to an account at check-in.
+model Wristband {
+  id            String    @id @default(cuid())
+  code          String    @unique /// printed barcode payload (signed, see lib/tokens.ts)
+  codeHash      String    @unique /// sha256(code id) for offline manifest
+  label         String? /// e.g. "Member 2"
+  accountId     String?
+  account       Account?  @relation(fields: [accountId], references: [id])
+  active        Boolean   @default(true)
+  linkedAt      DateTime?
+  linkedById    String?
+  deactivatedAt DateTime?
+  deactivatedById String?
+  createdAt     DateTime  @default(now())
+
+  @@index([accountId])
+}
+
+/// APPEND-ONLY. A DB trigger (see migration) rejects UPDATE and DELETE.
+/// amount is signed: purchase/top_up > 0, charge/expiry < 0, adjustment either.
+model LedgerEntry {
+  id        String     @id @default(cuid())
+  accountId String
+  account   Account    @relation(fields: [accountId], references: [id])
+  type      LedgerType
+  amount    Int
+  outletId  String?
+  outlet    Outlet?    @relation(fields: [outletId], references: [id])
+  staffId   String?
+  staff     User?      @relation(fields: [staffId], references: [id])
+  paymentId String?
+  orderId   String?
+  note      String?
+  /// unique idempotency key, e.g. "expiry:<accountId>" or "purchase:<bookingId>"
+  dedupeKey String?    @unique
+  createdAt DateTime   @default(now())
+
+  @@index([accountId, createdAt])
+  @@index([type, createdAt])
+}
+
+model Order {
+  id        String      @id @default(cuid())
+  outletId  String
+  outlet    Outlet      @relation(fields: [outletId], references: [id])
+  staffId   String
+  staff     User        @relation(fields: [staffId], references: [id])
+  accountId String?
+  account   Account?    @relation(fields: [accountId], references: [id])
+  totalJmd  Int
+  method    PayMethod
+  status    String      @default("paid") /// paid | refunded
+  createdAt DateTime    @default(now())
+
+  items    OrderItem[]
+  payments Payment[]
+
+  @@index([outletId, createdAt])
+}
+
+model OrderItem {
+  id           String   @id @default(cuid())
+  orderId      String
+  order        Order    @relation(fields: [orderId], references: [id])
+  menuItemId   String?
+  menuItem     MenuItem? @relation(fields: [menuItemId], references: [id])
+  name         String
+  unitPriceJmd Int
+  qty          Int
+}
+
+/// Every movement of money (online or in person) is recorded here.
+model Payment {
+  id          String        @id @default(cuid())
+  kind        PaymentKind
+  method      PayMethod
+  provider    String /// wipay | lynk | ncb_terminal | lynk_qr | cash | ledger | comp | offline
+  providerRef String? /// provider's transaction reference
+  status      PaymentStatus @default(pending)
+  amountJmd   Int
+  currency    String        @default("JMD")
+  bookingId   String?
+  booking     Booking?      @relation(fields: [bookingId], references: [id])
+  orderId     String?
+  order       Order?        @relation(fields: [orderId], references: [id])
+  accountId   String? /// for top-ups
+  outletId    String?
+  outlet      Outlet?       @relation(fields: [outletId], references: [id])
+  staffId     String?
+  meta        Json?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([provider, providerRef])
+  @@index([createdAt])
+  @@index([bookingId])
+}
+
+/// State held by the SIMULATED external providers (stand-in for WiPay's/Lynk's own servers).
+model SimTransaction {
+  id          String   @id @default(cuid())
+  provider    String /// wipay | lynk
+  ref         String   @unique /// provider transaction id
+  paymentId   String
+  amountJmd   Int
+  status      String   @default("pending") /// pending | approved | declined | refunded
+  detail      Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// Every scan attempt, valid or not.
+model ScanLog {
+  id        String   @id @default(cuid())
+  action    String /// gate_lookup | check_in | pos_lookup | charge | top_up | link_wristband | public_view
+  kind      String /// qr | wristband | unknown
+  result    String /// ok | bad_format | bad_signature | not_found | not_yet_valid | expired | not_checked_in | already_checked_in | deactivated | rate_limited | insufficient_funds | credits_expired
+  codePrefix String? /// first chars of what was scanned (never the full secret)
+  accountId String?
+  account   Account? @relation(fields: [accountId], references: [id])
+  staffId   String?
+  staff     User?    @relation(fields: [staffId], references: [id])
+  deviceId  String?
+  outletId  String?
+  outlet    Outlet?  @relation(fields: [outletId], references: [id])
+  location  String? /// gate | outlet slug | public
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([accountId])
+}
+
+/// Audit trail of staff actions.
+model ActivityLog {
+  id             String     @id @default(cuid())
+  action         String /// top_up | charge | sale | refund | adjustment | check_in | wristband_link | wristband_deactivate | booking_create | booking_cancel | settings_update | staff_create | staff_update | menu_update | expiry_run
+  staffId        String?
+  staff          User?      @relation(fields: [staffId], references: [id])
+  outletId       String?
+  outlet         Outlet?    @relation(fields: [outletId], references: [id])
+  accountId      String?
+  account        Account?   @relation(fields: [accountId], references: [id])
+  bookingId      String?
+  amountJmd      Int?
+  method         PayMethod?
+  deviceId       String?
+  details        Json?
+  idempotencyKey String?    @unique /// e.g. offline gate event id
+  createdAt      DateTime   @default(now())
+
+  @@index([createdAt])
+  @@index([action, createdAt])
+}
+
+/// Fixed-window rate limiter that works on serverless.
+model RateLimit {
+  key         String   @id
+  windowStart DateTime
+  count       Int
+}
+
+/// Outbox / log of every email we tried to send (also lets the demo show emails when RESEND_API_KEY is unset).
+model EmailLog {
+  id         String   @id @default(cuid())
+  bookingId  String?
+  booking    Booking? @relation(fields: [bookingId], references: [id])
+  to         String
+  subject    String
+  html       String
+  status     String /// sent | logged | failed
+  providerId String?
+  error      String?
+  createdAt  DateTime @default(now())
+}

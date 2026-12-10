@@ -1,0 +1,42 @@
+import "server-only";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { prisma } from "../db";
+import { env } from "../env";
+import type { ProviderStatus } from "./types";
+
+/** The simulated providers keep their own state in SimTransaction, standing in for WiPay's / Lynk's servers. */
+export function simRef(prefix: string): string {
+  return prefix + randomBytes(8).toString("hex").toUpperCase();
+}
+
+export function simSign(parts: (string | number)[]): string {
+  return createHmac("sha256", env.paymentSimSecret).update(parts.join("|")).digest("hex");
+}
+
+export function simVerify(parts: (string | number)[], sig: string | null | undefined): boolean {
+  if (!sig) return false;
+  const a = Buffer.from(simSign(parts));
+  const b = Buffer.from(sig);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function simToStatus(s: string): ProviderStatus {
+  if (s === "approved") return "succeeded";
+  if (s === "declined") return "failed";
+  if (s === "refunded") return "refunded";
+  return "pending";
+}
+
+export async function simStatus(provider: string, ref: string): Promise<ProviderStatus> {
+  const t = await prisma.simTransaction.findUnique({ where: { ref } });
+  if (!t || t.provider !== provider) return "failed";
+  return simToStatus(t.status);
+}
+
+export async function simRefund(provider: string, ref: string, amountJmd: number) {
+  const t = await prisma.simTransaction.findUnique({ where: { ref } });
+  if (!t || t.provider !== provider || t.status !== "approved") return { ok: false, message: "Not refundable" };
+  if (amountJmd > t.amountJmd) return { ok: false, message: "Amount exceeds the original payment" };
+  await prisma.simTransaction.update({ where: { ref }, data: { status: "refunded" } });
+  return { ok: true };
+}
