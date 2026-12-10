@@ -11,8 +11,9 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "tsx --conditions=react-server prisma/seed.ts",
-    "test": "tsx --conditions=react-server --test tests/*.test.ts",
-    "postinstall": "prisma generate"
+    "test": "node tests/run.mjs",
+    "postinstall": "prisma generate",
+    "test:e2e": "node scripts/e2e-demo.mjs"
   },
   "prisma": {
     "seed": "tsx --conditions=react-server prisma/seed.ts"
