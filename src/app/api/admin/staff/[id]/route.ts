@@ -1,9 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { HttpError, hashPassword, requireUser } from "@/lib/auth";
+import { HttpError, hashPassword, requireUser, verifyPassword } from "@/lib/auth";
+import { prisma, serializableTx } from "@/lib/db";
 import { assertSameOrigin, parseJson, route } from "@/lib/api";
 import { logActivity } from "@/lib/activity";
-import { serializableTx } from "@/lib/db";
 import { ADMIN_ROLES } from "@/lib/roles";
 import { assertCanManageRole, assertSuperAdminRemains, resolveOutlet } from "../rules";
 
@@ -18,8 +18,10 @@ const Body = z
     outletId: z.string().max(64).nullish(),
     active: z.boolean().optional(),
     password: z.string().min(8, "Password must be at least 8 characters.").max(200).optional(),
+    /** Required when changing your OWN password (re-authentication: a stolen session can't lock the owner out). */
+    currentPassword: z.string().max(200).optional(),
   })
-  .refine((b) => Object.values(b).some((v) => v !== undefined), "Nothing to change.");
+  .refine((b) => Object.entries(b).some(([k, v]) => k !== "currentPassword" && v !== undefined), "Nothing to change.");
 
 /**
  * Edit a staff member: name, role/outlet, active, password reset.
@@ -31,6 +33,11 @@ export const POST = route(async (req: Request, ctx: { params: Promise<{ id: stri
   const actor = await requireUser(ADMIN_ROLES);
   const { id } = await ctx.params;
   const b = await parseJson(req, Body);
+  if (b.password && id === actor.id) {
+    // bcrypt outside the serializable transaction.
+    const me = await prisma.user.findUnique({ where: { id }, select: { passwordHash: true } });
+    if (!me || !b.currentPassword || !(await verifyPassword(b.currentPassword, me.passwordHash))) throw new HttpError(403, "Enter your current password to change it.");
+  }
   const passwordHash = b.password ? await hashPassword(b.password) : undefined;
 
   const result = await serializableTx(async (tx) => {

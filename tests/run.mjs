@@ -85,4 +85,4 @@ const files = readdirSync(join(root, "tests"))
   .sort()
   .map((f) => join("tests", f));
 console.log(`Running ${files.length} test files against ${dbName}`);
-run(process.platform === "win32" ? "npx.cmd" : "npx", ["tsx", "--conditions=react-server", "--require", "./tests/preload.cjs", "--test", "--test-concurrency=1", ...process.argv.slice(2), ...files]);
+run(process.platform === "win32" ? "npx.cmd" : "npx", ["tsx", "--conditions=react-server", "--test", "--test-concurrency=1", ...process.argv.slice(2), ...files]);

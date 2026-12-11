@@ -105,6 +105,7 @@ function EditStaff({ row, roles, outlets, self }: { row: StaffRow; roles: Role[]
   const [role, setRole] = useState<Role>(row.role);
   const [outletId, setOutletId] = useState(row.outletId ?? "");
   const [password, setPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const { run, busy, error, setError } = useAdminAction<{ changed: boolean; endsOwnSession: boolean }>();
   const roleChoices = roles.includes(row.role) ? roles : [row.role, ...roles];
@@ -119,6 +120,7 @@ function EditStaff({ row, roles, outlets, self }: { row: StaffRow; roles: Role[]
       }
       setMsg(r.changed ? okMsg : "No changes.");
       setPassword("");
+      setCurrentPassword("");
     }
   }
 
@@ -161,11 +163,17 @@ function EditStaff({ row, roles, outlets, self }: { row: StaffRow; roles: Role[]
             className="flex flex-col gap-2 border-[3px] border-ink bg-white p-3"
             onSubmit={(e) => {
               e.preventDefault();
-              save({ password }, "Password reset. They have been signed out everywhere.");
+              save(self ? { password, currentPassword } : { password }, "Password reset. They have been signed out everywhere.");
             }}
           >
+            {self && (
+              <label className="flex flex-col gap-1">
+                <span className={lbl}>Your current password</span>
+                <input type="password" required maxLength={200} value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={input} autoComplete="current-password" />
+              </label>
+            )}
             <label className="flex flex-col gap-1">
-              <span className={lbl}>Reset password (min 8)</span>
+              <span className={lbl}>{self ? "New password (min 8)" : "Reset password (min 8)"}</span>
               <input type="password" required minLength={8} maxLength={200} value={password} onChange={(e) => setPassword(e.target.value)} className={input} autoComplete="new-password" />
             </label>
             <button type="submit" disabled={busy || password.length < 8} className="poster-btn bg-turquoise text-ink">

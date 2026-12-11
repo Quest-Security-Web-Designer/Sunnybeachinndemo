@@ -39,7 +39,7 @@ export async function buildConfirmationEmail(bookingId: string) {
   const method = pay ? METHOD_LABEL[pay.method] ?? pay.method : "—";
   const confirmUrl = `${env.appUrl}/booking/${b.ref}?k=${b.viewKey}`;
   const people = b.passType === "BEACH" ? `${b.adults} aged 12+${b.children ? `, ${b.children} under 12` : ""}` : `${b.headcount} ${b.headcount === 1 ? "person" : "people"}`;
-  const includes = passIncludes(b.passType, settings).map((i) => `<li style="margin:0 0 6px">${esc(i)}</li>`).join("");
+  const includes = passIncludes(b.passType, settings, b.creditsJmd).map((i) => `<li style="margin:0 0 6px">${esc(i)}</li>`).join("");
   const expiry = formatHhmm(settings.creditExpiryTime);
   const subject = `You're booked! ${PASS_NAMES[b.passType]} · ${formatJmDate(visit, { weekday: "short", day: "numeric", month: "short" })} · ${b.ref}`;
 

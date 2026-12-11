@@ -4,6 +4,7 @@ import { availabilityRange } from "@/lib/capacity";
 import { FAMILY_MAX_PEOPLE, BEACH_MAX_PER_BOOKING, PASS_NAMES, PASS_TYPES, passFromSlug, passIncludes } from "@/lib/passes";
 import { enabledProviders } from "@/lib/payments/registry";
 import { getSettings } from "@/lib/settings";
+import { todayCreditsExpired } from "@/lib/bookings";
 import { addDays, formatHhmm, jmDateString } from "@/lib/time";
 import { BookingWizard, type WizardConfig } from "@/components/checkout/booking-wizard";
 
@@ -23,6 +24,7 @@ export default async function BookPage({ searchParams }: { searchParams: Promise
     bookingWindowDays: settings.bookingWindowDays,
     expiry: formatHhmm(settings.creditExpiryTime),
     holdMinutes: settings.holdMinutes,
+    todayCreditsExpired: todayCreditsExpired(settings.creditExpiryTime),
     familyMax: FAMILY_MAX_PEOPLE,
     beachMax: BEACH_MAX_PER_BOOKING,
     passes: PASS_TYPES.map((t: PassType) => ({

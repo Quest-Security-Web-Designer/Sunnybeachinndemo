@@ -99,13 +99,14 @@ async function log(ctx: ScanContext, kind: string, result: ScanResult, prefix: s
  * - Logs every attempt, valid or not.
  *
  * Rules:
- *  - before the visit date      -> not_yet_valid
- *  - after the visit date       -> expired
  *  - booking not confirmed      -> cancelled
+ *  - after the visit date       -> expired
+ *  - before the visit date      -> not_yet_valid
  *  - wristband deactivated      -> deactivated
  *  - spending actions (charge/top_up/pos_lookup) additionally require status checked_in
  *  - check_in requires status pending (else already_checked_in)
- * Spending actions return ok with creditsExpired=true after the expiry time; callers must block charges/top-ups then.
+ * Spending actions return ok with creditsExpired=true after the expiry time (or once the account has an expiry
+ * ledger entry); callers must block charges/top-ups then.
  */
 export async function resolveScan(raw: string, ctx: ScanContext): Promise<ResolveOutcome> {
   const rlKey = ctx.staffId ? `scan:${ctx.staffId}` : `scan-ip:${ctx.ip ?? "unknown"}`; // never key on the client-supplied device id
@@ -146,9 +147,10 @@ export async function resolveScan(raw: string, ctx: ScanContext): Promise<Resolv
   const summary = await accountSummary(accountId, v.kind, wristband?.id ?? null);
   const today = jmDateString();
   let result: ScanResult = "ok";
-  if (summary.status === "expired" || today > summary.visitDate) result = "expired";
+  // Cancelled first, so a cancelled future booking never reads as "valid from <date>".
+  if (!(await prisma.booking.count({ where: { id: summary.bookingId, status: "confirmed" } }))) result = "cancelled";
+  else if (summary.status === "expired" || today > summary.visitDate) result = "expired";
   else if (today < summary.visitDate) result = "not_yet_valid";
-  else if (!(await prisma.booking.count({ where: { id: summary.bookingId, status: "confirmed" } }))) result = "cancelled";
   else if (ctx.action === "check_in" && summary.status === "checked_in") result = "already_checked_in";
   else if ((ctx.action === "charge" || ctx.action === "top_up" || ctx.action === "pos_lookup") && summary.status !== "checked_in") result = "not_checked_in";
   else if (ctx.action === "link_wristband" && summary.status !== "checked_in") result = "not_checked_in";
@@ -165,13 +167,14 @@ export async function resolveScan(raw: string, ctx: ScanContext): Promise<Resolv
 }
 
 export async function accountSummary(accountId: string, via: "qr" | "wristband" = "qr", wristbandId: string | null = null): Promise<AccountSummary> {
-  const [a, settings, balance] = await Promise.all([
+  const [a, settings, balance, expiryEntries] = await Promise.all([
     prisma.account.findUniqueOrThrow({
       where: { id: accountId },
       include: { booking: true, wristbands: { orderBy: { linkedAt: "asc" } } },
     }),
     getSettings(),
     getBalance(accountId),
+    prisma.ledgerEntry.count({ where: { accountId, type: "expiry" } }),
   ]);
   const visitDate = dbToDate(a.visitDate);
   const expAt = creditExpiryInstant(visitDate, settings.creditExpiryTime);
@@ -189,7 +192,8 @@ export async function accountSummary(accountId: string, via: "qr" | "wristband" 
     checkedInAt: a.checkedInAt?.toISOString() ?? null,
     balance,
     creditsExpireAt: expAt.toISOString(),
-    creditsExpired: Date.now() >= expAt.getTime(),
+    // An expiry entry (e.g. the demo "run expiry now") closes credits for the rest of the visit, like 5 PM does.
+    creditsExpired: Date.now() >= expAt.getTime() || expiryEntries > 0,
     via,
     wristbandId,
     wristbands: a.wristbands.map((w) => ({ id: w.id, label: w.label, active: w.active, codeTail: w.code.slice(5, 9) })),

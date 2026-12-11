@@ -22,6 +22,10 @@ const ACTION_LABEL: Record<string, string> = {
   booking_create: "Booking created",
   booking_cancel: "Booking cancelled",
   booking_paid: "Booking paid",
+  booking_refund: "Booking auto-refunded",
+  refund_failed: "Refund FAILED",
+  booking_email_resend: "Email resent",
+  wristband_generate: "Wristbands generated",
   settings_update: "Settings",
   staff_create: "Staff created",
   staff_update: "Staff updated",
@@ -40,6 +44,10 @@ const ACTION_TONE: Record<string, string> = {
   wristband_deactivate: "bg-ink text-white",
   expiry_run: "bg-ink text-sun",
   booking_paid: "bg-turquoise",
+  booking_refund: "bg-coral text-white",
+  refund_failed: "bg-coral text-white",
+  booking_email_resend: "bg-sand",
+  wristband_generate: "bg-teal text-white",
 };
 
 const METHOD_LABEL: Record<string, string> = { credits: "Credits", card: "Card", lynk: "Lynk", wipay: "WiPay", cash: "Cash", comp: "Comp", offline: "Offline" };

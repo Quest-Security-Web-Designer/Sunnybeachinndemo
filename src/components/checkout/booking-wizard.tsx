@@ -16,6 +16,8 @@ export type WizardConfig = {
   bookingWindowDays: number;
   expiry: string;
   holdMinutes: number;
+  /** True once today's credit expiry time has passed: credit passes can't be bought for today. */
+  todayCreditsExpired: boolean;
   familyMax: number;
   beachMax: number;
   passes: { type: PassType; name: string; includes: string[]; price: number; childPrice: number; credits: number }[];
@@ -59,7 +61,8 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
   // A date picked earlier may no longer fit the party size (pass switched).
   useEffect(() => {
     if (date && dayInfo && (dayInfo.full || dayInfo.remaining < party)) setDate(null);
-  }, [date, dayInfo, party]);
+    else if (date === config.today && config.todayCreditsExpired && (p?.credits ?? 0) > 0) setDate(null);
+  }, [date, dayInfo, party, p, config.today, config.todayCreditsExpired]);
   const total = !p ? 0 : pass === "BEACH" ? adults * p.price + children * p.childPrice : p.price;
 
   // Fetch availability for months not yet loaded.
@@ -222,6 +225,7 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
               lastBookable={config.lastBookable}
               avail={avail}
               party={party}
+              todayClosed={config.todayCreditsExpired && p.credits > 0}
               selected={date}
               loading={loadingMonth}
               onPick={(d) => {
@@ -527,6 +531,7 @@ function Calendar(props: {
   lastBookable: string;
   avail: Map<string, Day>;
   party: number;
+  todayClosed: boolean;
   selected: string | null;
   loading: boolean;
   onPick: (d: string) => void;
@@ -559,7 +564,7 @@ function Calendar(props: {
         {cells.map((d, i) => {
           if (!d) return <span key={`x${i}`} />;
           const info = avail.get(d);
-          const outOfWindow = d < today || d > lastBookable;
+          const outOfWindow = d < today || d > lastBookable || (d === today && props.todayClosed);
           const full = !!info?.full || (info ? info.remaining <= 0 : false);
           const tooFew = !!info && !full && info.remaining < party;
           const unknown = !outOfWindow && !info;
@@ -571,6 +576,7 @@ function Calendar(props: {
           else if (!outOfWindow && tooFew) tag = `${info!.remaining} left`;
           else if (!outOfWindow && info && info.remaining <= 20) tag = `${info.remaining} left`;
           else if (d === today) tag = "Today";
+          if (d === today && props.todayClosed) tag = "Closed";
           const label = `${formatLongDate(d)}${full && !outOfWindow ? ", fully booked" : tooFew ? `, only ${info!.remaining} left` : outOfWindow ? ", not available" : info ? `, ${info.remaining} spots left` : ""}`;
           return (
             <button

@@ -7,8 +7,10 @@ import { creditExpiryInstant, dateToDb, jmDateString } from "./time";
 
 /**
  * Credit expiry job (Vercel Cron, daily at 5 PM Jamaica = 22:00 UTC; safe to run more often).
- *  - For every account whose visit date is today (once the expiry time has passed) or earlier,
- *    writes ONE `expiry` ledger entry for the remaining balance (idempotent via dedupeKey).
+ *  - For every account whose visit date is today (once the expiry time has passed) or earlier and that still
+ *    has a positive balance, writes an `expiry` ledger entry for the remaining balance. Idempotent: the balance
+ *    is re-read under the account lock, so a second run finds nothing to expire. Credits that reach an account
+ *    after an earlier expiry entry (late refunds etc.) are picked up by the next run instead of being orphaned.
  *  - Marks accounts from previous days as `expired`.
  * `force` (demo only) expires today's credits immediately, ignoring the clock.
  */
@@ -19,28 +21,29 @@ export async function runCreditExpiry(opts: { now?: Date; force?: boolean; staff
   const pastExpiryToday = now.getTime() >= creditExpiryInstant(today, settings.creditExpiryTime).getTime();
   const lastDate = pastExpiryToday || opts.force ? today : null;
 
-  const candidates = await prisma.account.findMany({
-    where: {
-      visitDate: lastDate ? { lte: dateToDb(lastDate) } : { lt: dateToDb(today) },
-      ledgerEntries: { none: { type: "expiry" } },
-    },
-    select: { id: true },
-  });
   // Only accounts with a positive balance need an entry.
-  const sums = candidates.length
-    ? await prisma.ledgerEntry.groupBy({ by: ["accountId"], where: { accountId: { in: candidates.map((c) => c.id) } }, _sum: { amount: true } })
-    : [];
-  const positive = sums.filter((s) => (s._sum.amount ?? 0) > 0).map((s) => s.accountId);
+  const sums = await prisma.ledgerEntry.groupBy({
+    by: ["accountId"],
+    where: { account: { visitDate: lastDate ? { lte: dateToDb(lastDate) } : { lt: dateToDb(today) } } },
+    _sum: { amount: true },
+    having: { amount: { _sum: { gt: 0 } } },
+  });
+  const positive = sums.map((s) => s.accountId);
 
   let expiredAccounts = 0;
   let expiredCredits = 0;
   for (const accountId of positive) {
     const amount = await serializableTx(async (tx) => {
       await lockAccount(tx, accountId);
-      if (await tx.ledgerEntry.findUnique({ where: { dedupeKey: `expiry:${accountId}` } })) return 0;
       const bal = await getBalance(accountId, tx);
       if (bal <= 0) return 0;
-      await appendLedger(tx, { accountId, type: "expiry", amount: -bal, note: `Unused credits expired at ${settings.creditExpiryTime}`, dedupeKey: `expiry:${accountId}` });
+      // First expiry keeps the historical key; any later one (credits that arrived after it) gets a numbered key.
+      const prior = await tx.ledgerEntry.count({ where: { accountId, type: "expiry" } });
+      const dedupeKey = prior === 0 ? `expiry:${accountId}` : `expiry:${accountId}:${prior}`;
+      // Reading the key first makes a concurrent run's insert surface as a serialization failure (retried) rather
+      // than a unique violation.
+      if (await tx.ledgerEntry.findUnique({ where: { dedupeKey } })) return 0;
+      await appendLedger(tx, { accountId, type: "expiry", amount: -bal, note: `Unused credits expired at ${settings.creditExpiryTime}`, dedupeKey });
       return bal;
     });
     if (amount > 0) {

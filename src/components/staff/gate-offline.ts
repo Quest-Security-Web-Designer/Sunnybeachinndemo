@@ -14,7 +14,8 @@ export type { GateManifest, ManifestEntry };
 
 export type StoredManifest = { body: string; signature: string; publicKey: string; fetchedAt: string };
 export type LoadedManifest = StoredManifest & { manifest: GateManifest; sigCheck: "verified" | "unavailable"; index: Map<string, ManifestEntry> };
-export type QueuedCheckIn = { clientEventId: string; accountId: string; at: string; name: string; ref: string };
+/** staffId: who admitted the guest offline (the check-in is recorded against them, not whoever syncs). */
+export type QueuedCheckIn = { clientEventId: string; staffId?: string; accountId: string; at: string; name: string; ref: string };
 export type LocalMark = { at: string; date: string; queued: boolean };
 
 const K_MANIFEST = "sbi_gate_manifest_v1";
@@ -66,7 +67,7 @@ export async function verifyManifest(m: StoredManifest, pinnedKey: string): Prom
 export async function loadManifest(m: StoredManifest, pinnedKey: string): Promise<LoadedManifest> {
   const sigCheck = await verifyManifest(m, pinnedKey);
   const manifest = JSON.parse(m.body) as GateManifest;
-  if (manifest.v !== 1 || !Array.isArray(manifest.entries)) throw new Error("Unknown manifest format.");
+  if (manifest.v !== 2 || !Array.isArray(manifest.entries)) throw new Error("Unknown manifest format.");
   const index = new Map(manifest.entries.map((e) => [e.k, e]));
   return { ...m, manifest, sigCheck, index };
 }
@@ -95,6 +96,19 @@ export function setMarks(m: Record<string, LocalMark>) {
   write(K_MARKS, m);
 }
 
+/**
+ * Sign-out on a shared tablet: drop today's cached guest list and counters. The offline queue and the
+ * per-guest marks stay (the queue is only synced by the staff member who made it; marks prevent double check-ins).
+ */
+export function clearGateCacheForSignOut() {
+  try {
+    localStorage.removeItem(K_MANIFEST);
+    localStorage.removeItem("sbi_gate_stats_v1");
+  } catch {
+    /* ignore */
+  }
+}
+
 export function getSimOffline(): boolean {
   return read<boolean>(K_SIM, false);
 }
@@ -109,7 +123,7 @@ export type OfflineLookup =
   | { kind: "not_listed" }
   | { kind: "found"; entry: ManifestEntry };
 
-/** Match a scanned code against today's cached manifest: sha256(token / wristband code) == entry.k. */
+/** Match a scanned code against today's cached manifest: sha256(full signed QR payload / wristband code) == entry.k. */
 export async function offlineLookup(raw: string, m: LoadedManifest | null): Promise<OfflineLookup> {
   const shape = parseScanShape(raw);
   const src = offlineKeySource(shape);

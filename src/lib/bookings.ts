@@ -5,11 +5,11 @@ import { logActivity } from "./activity";
 import { assertCapacity, CapacityError, lockDate } from "./capacity";
 import { env } from "./env";
 import { appendLedger } from "./ledger";
-import { PASS_NAMES, quotePass } from "./passes";
+import { BEACH_MAX_PER_BOOKING, MANUAL_MAX_PER_BOOKING, PASS_NAMES, quotePass } from "./passes";
 import { getProvider } from "./payments/registry";
 import type { SessionUser } from "./roles";
 import { getSettings } from "./settings";
-import { addDays, dateToDb, isDateString, jmDateString } from "./time";
+import { addDays, creditExpiryInstant, dateToDb, isDateString, jmDateString } from "./time";
 import { newAccountToken, newBookingRef, newViewKey } from "./tokens";
 import { sendBookingConfirmation } from "./email";
 
@@ -48,11 +48,23 @@ async function uniqueRef(tx: Tx): Promise<string> {
 }
 
 /** Booking window: today .. today + bookingWindowDays. */
-export function validateVisitDate(visitDate: string, windowDays: number) {
+export function validateVisitDate(visitDate: string, windowDays: number, credits?: { creditsJmd: number; creditExpiryTime: string }) {
   if (!isDateString(visitDate)) throw new BookingInputError("Pick a date.");
   const today = jmDateString();
   if (visitDate < today) throw new BookingInputError("That date has passed.");
   if (visitDate > addDays(today, windowDays)) throw new BookingInputError(`Bookings open up to ${windowDays} days ahead.`);
+  if (credits) assertCreditsNotExpired(visitDate, credits.creditsJmd, credits.creditExpiryTime);
+}
+
+/** Today's credits are dead after the expiry time: don't sell a credit-bearing pass for today after it. */
+export function todayCreditsExpired(creditExpiryTime: string, now: Date = new Date()): boolean {
+  return now.getTime() >= creditExpiryInstant(jmDateString(now), creditExpiryTime).getTime();
+}
+
+function assertCreditsNotExpired(visitDate: string, creditsJmd: number, creditExpiryTime: string) {
+  if (creditsJmd > 0 && visitDate === jmDateString() && todayCreditsExpired(creditExpiryTime)) {
+    throw new BookingInputError(`Credits for today expired at ${creditExpiryTime}. Pick another date, or choose Beach Entry.`);
+  }
 }
 
 /**
@@ -65,12 +77,22 @@ export async function startCheckout(input: CheckoutInput): Promise<{ bookingRef:
   if (!provider || !settings.enabledProviders.includes(provider.id)) throw new BookingInputError("That payment method isn't available right now.");
   const q = quotePass(settings, input);
   if (!q.ok) throw new BookingInputError(q.error);
-  validateVisitDate(input.visitDate, settings.bookingWindowDays);
+  validateVisitDate(input.visitDate, settings.bookingWindowDays, { creditsJmd: q.quote.creditsJmd, creditExpiryTime: settings.creditExpiryTime });
   const contact = cleanContact(input);
   const quote = q.quote;
+  const phoneDigits = contact.phone.replace(/\D/g, "");
 
   const { booking, payment } = await serializableTx(async (tx) => {
     await lockDate(tx, input.visitDate);
+    // Unpaid holds block capacity: cap the heads one contact (email or phone) can hold unpaid on a date.
+    const held = await tx.booking.findMany({
+      where: { visitDate: dateToDb(input.visitDate), status: "pending_payment", holdExpiresAt: { gt: new Date() } },
+      select: { email: true, phone: true, headcount: true },
+    });
+    const mine = held.filter((h) => h.email === contact.email || (phoneDigits.length >= 7 && h.phone.replace(/\D/g, "") === phoneDigits)).reduce((n, h) => n + h.headcount, 0);
+    if (mine + quote.headcount > BEACH_MAX_PER_BOOKING) {
+      throw new BookingInputError("You already have a booking awaiting payment for that date. Finish paying for it, or wait a few minutes for it to lapse.");
+    }
     await assertCapacity(tx, input.visitDate, quote.headcount, settings.dailyCapacity);
     const booking = await tx.booking.create({
       data: {
@@ -130,39 +152,55 @@ export async function applyPaymentResult(paymentId: string, status: "pending" | 
     return ret(fresh.status);
   }
 
+  if (status === "refunded") {
+    // The provider says the money went back (e.g. our refund went through but we crashed before recording it).
+    await prisma.$transaction(async (tx) => {
+      const upd = await tx.payment.updateMany({ where: { id: paymentId, status: { in: ["pending", "failed"] } }, data: { status: "refunded" } });
+      if (upd.count) await tx.booking.updateMany({ where: { id: b.id, status: { in: ["pending_payment", "payment_failed"] } }, data: { status: "cancelled", holdExpiresAt: null } });
+    });
+    const fresh = await prisma.booking.findUniqueOrThrow({ where: { id: b.id } });
+    return ret(fresh.status);
+  }
+
   if (status !== "succeeded") return ret(b.status);
 
   const settings = await getSettings();
   const visit = b.visitDate.toISOString().slice(0, 10);
-  const outcome = await serializableTx(async (tx) => {
-    const upd = await tx.payment.updateMany({ where: { id: paymentId, status: { in: ["pending", "failed"] } }, data: { status: "succeeded" } });
-    if (upd.count === 0) return "noop" as const; // already applied
-    const booking = await tx.booking.findUniqueOrThrow({ where: { id: b.id } });
-    // If the hold lapsed (or the booking was marked failed) before the money arrived, re-check capacity.
-    const holdLapsed = booking.status !== "pending_payment" || !booking.holdExpiresAt || booking.holdExpiresAt.getTime() < Date.now();
-    if (holdLapsed) {
-      await lockDate(tx, visit);
-      try {
-        await assertCapacity(tx, visit, booking.headcount, settings.dailyCapacity);
-      } catch (e) {
-        if (e instanceof CapacityError) return "refund" as const;
-        throw e;
+  let outcome: "noop" | "confirmed" | LateRefund;
+  try {
+    outcome = await serializableTx(async (tx) => {
+      const upd = await tx.payment.updateMany({ where: { id: paymentId, status: { in: ["pending", "failed"] } }, data: { status: "succeeded" } });
+      if (upd.count === 0) return "noop" as const; // already applied
+      const booking = await tx.booking.findUniqueOrThrow({ where: { id: b.id } });
+      // Throwing LateRefund rolls the transaction back, so the payment stays pending/failed and a retried
+      // callback/poll reaches this branch again until the refund has been recorded.
+      if (booking.status === "cancelled") throw new LateRefund("cancelled", "The booking was cancelled before the payment completed");
+      if (visit < jmDateString()) throw new LateRefund("past_date", "The payment completed after the visit date");
+      // If the hold lapsed (or the booking was marked failed) before the money arrived, re-check capacity.
+      const holdLapsed = booking.status !== "pending_payment" || !booking.holdExpiresAt || booking.holdExpiresAt.getTime() < Date.now();
+      if (holdLapsed) {
+        await lockDate(tx, visit);
+        try {
+          await assertCapacity(tx, visit, booking.headcount, settings.dailyCapacity);
+        } catch (e) {
+          if (e instanceof CapacityError) throw new LateRefund("sold_out", "The date sold out before the payment completed");
+          throw e;
+        }
       }
-    }
-    await tx.booking.update({ where: { id: booking.id }, data: { status: "confirmed", paidAt: new Date(), holdExpiresAt: null } });
-    await createAccountForBooking(tx, booking.id);
-    await logActivity(tx, { action: "booking_paid", bookingId: booking.id, amountJmd: booking.amountJmd, method: payment.method, details: { provider: payment.provider, providerRef: payment.providerRef } });
-    return "confirmed" as const;
-  });
+      await tx.booking.update({ where: { id: booking.id }, data: { status: "confirmed", paidAt: new Date(), holdExpiresAt: null } });
+      await createAccountForBooking(tx, booking.id);
+      await logActivity(tx, { action: "booking_paid", bookingId: booking.id, amountJmd: booking.amountJmd, method: payment.method, details: { provider: payment.provider, providerRef: payment.providerRef } });
+      return "confirmed" as const;
+    });
+  } catch (e) {
+    if (!(e instanceof LateRefund)) throw e;
+    outcome = e;
+  }
 
-  if (outcome === "refund") {
-    const provider = getProvider(payment.provider);
-    if (provider && payment.providerRef) await provider.refund(payment.providerRef, payment.amountJmd);
-    await prisma.$transaction([
-      prisma.payment.update({ where: { id: paymentId }, data: { status: "refunded", meta: { reason: "Date filled up before payment completed" } } }),
-      prisma.booking.update({ where: { id: b.id }, data: { status: "cancelled", notes: "Auto-refunded: the date sold out while payment was pending." } }),
-    ]);
-    return ret("cancelled");
+  if (outcome instanceof LateRefund) {
+    await settleLateRefund(payment, b.id, outcome);
+    const fresh = await prisma.booking.findUniqueOrThrow({ where: { id: b.id } });
+    return ret(fresh.status);
   }
   if (outcome === "confirmed") {
     try {
@@ -173,6 +211,53 @@ export async function applyPaymentResult(paymentId: string, status: "pending" | 
   }
   const fresh = await prisma.booking.findUniqueOrThrow({ where: { id: b.id } });
   return ret(fresh.status);
+}
+
+/** Money arrived for a booking we can't honour (sold out, cancelled, or after the visit date). */
+class LateRefund extends Error {
+  constructor(public kind: "sold_out" | "cancelled" | "past_date", public reason: string) {
+    super(reason);
+  }
+}
+
+const LATE_REFUND_NOTE: Record<LateRefund["kind"], string> = {
+  sold_out: "the date sold out while payment was pending",
+  cancelled: "the booking had been cancelled before payment completed",
+  past_date: "payment completed after the visit date",
+};
+
+/**
+ * Refund through the provider and record it. The payment is only marked `refunded` when the provider
+ * confirms; otherwise it stays `succeeded` (money held) with meta.needsManualRefund and the booking is
+ * cancelled, and a `refund_failed` activity entry flags it for staff.
+ */
+async function settleLateRefund(payment: { id: string; provider: string; providerRef: string | null; amountJmd: number }, bookingId: string, lr: LateRefund) {
+  const provider = getProvider(payment.provider);
+  let r: { ok: boolean; message?: string };
+  try {
+    r = provider && payment.providerRef ? await provider.refund(payment.providerRef, payment.amountJmd) : { ok: false, message: "No provider reference" };
+  } catch (e) {
+    r = { ok: false, message: e instanceof Error ? e.message : String(e) };
+  }
+  // Keep an admin's cancellation note; otherwise explain the auto-cancel.
+  const note = (existing: string | null, text: string) => (lr.kind === "cancelled" ? existing : [existing, text].filter(Boolean).join("\n").slice(0, 1000));
+  await prisma.$transaction(async (tx) => {
+    const booking = await tx.booking.findUniqueOrThrow({ where: { id: bookingId } });
+    if (r.ok) {
+      const upd = await tx.payment.updateMany({ where: { id: payment.id, status: { in: ["pending", "failed"] } }, data: { status: "refunded", meta: { reason: lr.reason } } });
+      if (!upd.count) return;
+      await tx.booking.update({ where: { id: bookingId }, data: { status: "cancelled", holdExpiresAt: null, notes: note(booking.notes, `Auto-refunded: ${LATE_REFUND_NOTE[lr.kind]}.`) } });
+      await logActivity(tx, { action: "booking_refund", bookingId, amountJmd: payment.amountJmd, details: { reason: lr.reason, providerRef: payment.providerRef } });
+    } else {
+      const upd = await tx.payment.updateMany({
+        where: { id: payment.id, status: { in: ["pending", "failed"] } },
+        data: { status: "succeeded", meta: { needsManualRefund: true, reason: lr.reason, refundError: r.message ?? null } },
+      });
+      if (!upd.count) return;
+      await tx.booking.update({ where: { id: bookingId }, data: { status: "cancelled", holdExpiresAt: null, notes: note(booking.notes, `Payment received but ${LATE_REFUND_NOTE[lr.kind]}; automatic refund FAILED - refund manually.`) } });
+      await logActivity(tx, { action: "refund_failed", bookingId, amountJmd: payment.amountJmd, details: { reason: lr.reason, providerRef: payment.providerRef, error: r.message ?? null } });
+    }
+  });
 }
 
 /** Creates the guest account (QR token) and loads the pass credits. Idempotent per booking. */
@@ -208,9 +293,10 @@ export async function createManualBooking(input: {
 }) {
   if (input.source !== "comp" && input.source !== "paid_offline") throw new BookingInputError("Choose comp or paid offline.");
   const settings = await getSettings();
-  const q = quotePass(settings, input);
+  const q = quotePass(settings, input, { maxBeach: MANUAL_MAX_PER_BOOKING });
   if (!q.ok) throw new BookingInputError(q.error);
   if (!isDateString(input.visitDate) || input.visitDate < jmDateString()) throw new BookingInputError("Pick today or a future date.");
+  assertCreditsNotExpired(input.visitDate, q.quote.creditsJmd, settings.creditExpiryTime);
   const contact = cleanContact({ name: input.name, email: input.email || "guest@noemail.local", phone: input.phone || "0000000" });
   const amount = input.source === "comp" ? 0 : Number.isInteger(input.amountJmd) && input.amountJmd! >= 0 ? input.amountJmd! : q.quote.amountJmd;
 

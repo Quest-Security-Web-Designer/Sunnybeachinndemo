@@ -55,21 +55,21 @@ export function LynkCheckout(props: {
     if (props.closed || phase === "approved" || phase === "declined") return;
     const t = setInterval(async () => {
       try {
-        const r = await api<{ bookingStatus: string; providerStatus: string; redirectUrl: string | null }>(`/api/payments/status?ref=${props.txRef}`);
+        const r = await api<{ bookingStatus: string; providerStatus: string; redirectUrl: string | null }>(`/api/payments/status?ref=${props.txRef}&k=${encodeURIComponent(props.viewKey)}`);
         finish(r.redirectUrl, r.providerStatus === "failed" || r.bookingStatus === "payment_failed");
       } catch {
         /* keep polling */
       }
     }, 2500);
     return () => clearInterval(t);
-  }, [phase, props.txRef, props.closed]);
+  }, [phase, props.txRef, props.viewKey, props.closed]);
 
   async function sendRequest(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
-      await api("/api/payments/lynk/sim-action", { ref: props.txRef, action: "request", phone });
+      await api("/api/payments/lynk/sim-action", { ref: props.txRef, k: props.viewKey, action: "request", phone });
       setSentTo(phone);
       setPhase("waiting");
     } catch (err) {
@@ -85,7 +85,7 @@ export function LynkCheckout(props: {
     setPhase("processing");
     try {
       const [r] = await Promise.all([
-        api<{ status: string; bookingStatus: string; redirectUrl: string | null }>("/api/payments/lynk/sim-action", { ref: props.txRef, action }),
+        api<{ status: string; bookingStatus: string; redirectUrl: string | null }>("/api/payments/lynk/sim-action", { ref: props.txRef, k: props.viewKey, action }),
         new Promise((res) => setTimeout(res, 1200)),
       ]);
       finish(r.redirectUrl, r.status === "declined" || r.bookingStatus === "payment_failed");

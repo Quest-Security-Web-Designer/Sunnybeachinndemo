@@ -35,8 +35,12 @@ export async function simStatus(provider: string, ref: string): Promise<Provider
 
 export async function simRefund(provider: string, ref: string, amountJmd: number) {
   const t = await prisma.simTransaction.findUnique({ where: { ref } });
-  if (!t || t.provider !== provider || t.status !== "approved") return { ok: false, message: "Not refundable" };
+  if (!t || t.provider !== provider) return { ok: false, message: "Not refundable" };
   if (amountJmd > t.amountJmd) return { ok: false, message: "Amount exceeds the original payment" };
-  await prisma.simTransaction.update({ where: { ref }, data: { status: "refunded" } });
-  return { ok: true };
+  // Idempotent: a retried refund of an already-refunded transaction reports success.
+  if (t.status === "refunded") return { ok: true };
+  const upd = await prisma.simTransaction.updateMany({ where: { ref, status: "approved" }, data: { status: "refunded" } });
+  if (upd.count) return { ok: true };
+  const now = await prisma.simTransaction.findUnique({ where: { ref } });
+  return now?.status === "refunded" ? { ok: true } : { ok: false, message: "Not refundable" };
 }

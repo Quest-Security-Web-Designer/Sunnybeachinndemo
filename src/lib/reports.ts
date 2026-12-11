@@ -3,6 +3,7 @@ import { Prisma, type PayMethod } from "@prisma/client";
 import { prisma } from "./db";
 import { availabilityRange, capacityWhere, peopleOn, type DayAvailability } from "./capacity";
 import { isAdmin, type SessionUser } from "./roles";
+import type { ScanResult } from "./scan";
 import { getSettings } from "./settings";
 import { addDays, creditExpiryInstant, dateToDb, isDateString, jmDateString, jmInstant } from "./time";
 
@@ -64,13 +65,13 @@ export async function outletSales(scope: ReportScope, from: string, to: string =
   });
 }
 
-/** Online pass sales (succeeded booking payments made in the range), by provider/method. */
+/** Online pass sales (succeeded booking payments whose money arrived in the range, i.e. booking.paidAt), by provider/method. */
 export async function passSalesByProvider(scope: ReportScope, from: string, to: string = from): Promise<Record<(typeof PASS_PROVIDERS)[number], MoneyCount>> {
   const out = Object.fromEntries(PASS_PROVIDERS.map((p) => [p, zero()])) as Record<(typeof PASS_PROVIDERS)[number], MoneyCount>;
   if (!scope.full) return out;
   const grouped = await prisma.payment.groupBy({
     by: ["method"],
-    where: { kind: "booking", status: "succeeded", createdAt: jmRange(from, to) },
+    where: { kind: "booking", status: "succeeded", booking: { paidAt: jmRange(from, to) } },
     _sum: { amountJmd: true },
     _count: { _all: true },
   });
@@ -103,14 +104,24 @@ export async function topUpsByMethod(scope: ReportScope, from: string, to: strin
 
 export type CreditFlow = { purchased: number; toppedUp: number; spent: number; expired: number; adjustments: number };
 
+/**
+ * Refunded credit orders are left out entirely, like outletSales does: neither their charge counts as
+ * "spent" nor the refund adjustment (dedupeKey refund:<orderId>) as an adjustment. So "credits spent"
+ * reconciles with "sales by method: credits".
+ */
+const NOT_REFUNDED_SQL = Prisma.sql`AND NOT ("type" = 'charge' AND "orderId" IS NOT NULL AND "orderId" IN (SELECT "id" FROM "Order" WHERE "status" = 'refunded'))
+    AND ("dedupeKey" IS NULL OR "dedupeKey" NOT LIKE 'refund:%')`;
+
 /** Credits loaded vs spent vs expired vs adjusted (from the ledger). Amounts are positive numbers except adjustments (signed). */
 export async function creditFlow(scope: ReportScope, from: string, to: string = from): Promise<CreditFlow> {
-  const grouped = await prisma.ledgerEntry.groupBy({
-    by: ["type"],
-    where: { createdAt: jmRange(from, to), ...(scope.outletId ? { outletId: scope.outletId } : {}) },
-    _sum: { amount: true },
-  });
-  const get = (t: string) => grouped.find((g) => g.type === t)?._sum.amount ?? 0;
+  const r = jmRange(from, to);
+  const outletFilter = scope.outletId ? Prisma.sql`AND "outletId" = ${scope.outletId}` : Prisma.empty;
+  const grouped = await prisma.$queryRaw<{ type: string; total: bigint | null }[]>`
+    SELECT "type"::text AS type, SUM("amount")::bigint AS total
+    FROM "LedgerEntry"
+    WHERE "createdAt" >= ${r.gte} AND "createdAt" < ${r.lt} ${outletFilter} ${NOT_REFUNDED_SQL}
+    GROUP BY 1`;
+  const get = (t: string) => Number(grouped.find((g) => g.type === t)?.total ?? 0);
   return {
     purchased: get("purchase"),
     toppedUp: get("top_up"),
@@ -129,7 +140,7 @@ export async function dailyCredits(scope: ReportScope, from: string, to: string)
   const rows = await prisma.$queryRaw<{ day: Date; type: string; total: bigint }[]>`
     SELECT ${JM_DAY_SQL} AS day, "type"::text AS type, SUM("amount")::bigint AS total
     FROM "LedgerEntry"
-    WHERE "createdAt" >= ${r.gte} AND "createdAt" < ${r.lt} AND "type" IN ('charge','expiry') ${outletFilter}
+    WHERE "createdAt" >= ${r.gte} AND "createdAt" < ${r.lt} AND "type" IN ('charge','expiry') ${outletFilter} ${NOT_REFUNDED_SQL}
     GROUP BY 1, 2`;
   const out: DailyCredit[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) out.push({ date: d, spent: 0, expired: 0 });
@@ -264,6 +275,10 @@ export const ACTIVITY_ACTIONS = [
   "booking_create",
   "booking_cancel",
   "booking_paid",
+  "booking_refund",
+  "refund_failed",
+  "booking_email_resend",
+  "wristband_generate",
   "settings_update",
   "staff_create",
   "staff_update",
@@ -271,20 +286,23 @@ export const ACTIVITY_ACTIONS = [
   "expiry_run",
 ] as const;
 
+/** Every ScanResult the scan log can hold (typed against ScanResult so new results can't be forgotten). */
 export const SCAN_RESULTS = [
   "ok",
   "bad_format",
   "bad_signature",
   "not_found",
+  "unlinked",
   "not_yet_valid",
   "expired",
+  "cancelled",
   "not_checked_in",
   "already_checked_in",
   "deactivated",
   "rate_limited",
   "insufficient_funds",
   "credits_expired",
-] as const;
+] as const satisfies readonly ScanResult[];
 
 export const SCAN_ACTIONS = ["gate_lookup", "check_in", "pos_lookup", "charge", "top_up", "link_wristband", "public_view"] as const;
 

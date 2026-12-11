@@ -6,7 +6,7 @@ import { env } from "./env";
 import type { SessionUser } from "./roles";
 import { resolveScan, type ResolveOutcome } from "./scan";
 import { dateToDb, dbToDate, jmDateString } from "./time";
-import { verifyScan } from "./tokens";
+import { qrPayload, sha256Hex, verifyScan } from "./tokens";
 import { PASS_NAMES } from "./passes";
 
 /**
@@ -130,13 +130,14 @@ export function gateLookup(raw: string, ctx: { staff: SessionUser; deviceId?: st
 
 // ---------------------------------------------------------------------------------------------
 // Offline manifest: the gate tablet caches today's valid codes so check-in keeps working if the
-// internet drops. Entries hold only sha256 hashes of tokens/wristband codes, never the tokens.
+// internet drops. Entries hold only sha256 hashes of the FULL signed codes (QR "SBI1.<token>.<sig>",
+// wristband "SBW1.<id>.<sig>"), never the codes themselves, so a code with a tampered signature never matches.
 // The manifest is signed with Ed25519 (key derived from QR_SIGNING_SECRET); the tablet verifies
 // the signature with the public key before trusting a cached copy.
 // ---------------------------------------------------------------------------------------------
 
 export type ManifestEntry = {
-  k: string; // sha256 hex of token (QR) or full wristband code
+  k: string; // sha256 hex of the full signed QR payload or full wristband code
   t: "qr" | "wb";
   accountId: string;
   ref: string;
@@ -146,7 +147,7 @@ export type ManifestEntry = {
   status: "pending" | "checked_in";
 };
 
-export type GateManifest = { v: 1; date: string; issuedAt: string; entries: ManifestEntry[] };
+export type GateManifest = { v: 2; date: string; issuedAt: string; entries: ManifestEntry[] };
 
 function manifestKeys() {
   const seed = createHash("sha256").update(`manifest-ed25519:${env.qrSecret}`).digest();
@@ -179,10 +180,10 @@ export async function buildGateManifest(): Promise<{ manifest: GateManifest; bod
       headcount: a.booking.headcount,
       status: a.status as "pending" | "checked_in",
     };
-    entries.push({ k: a.tokenHash, t: "qr", ...base });
+    entries.push({ k: sha256Hex(qrPayload(a.token)), t: "qr", ...base });
     for (const w of a.wristbands) entries.push({ k: w.codeHash, t: "wb", ...base });
   }
-  const manifest: GateManifest = { v: 1, date, issuedAt: new Date().toISOString(), entries };
+  const manifest: GateManifest = { v: 2, date, issuedAt: new Date().toISOString(), entries };
   const body = JSON.stringify(manifest);
   const signature = edSign(null, Buffer.from(body), manifestKeys().privateKey).toString("base64url");
   return { manifest, body, signature, publicKey: manifestPublicKey() };

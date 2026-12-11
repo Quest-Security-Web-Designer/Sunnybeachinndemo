@@ -3,6 +3,7 @@ import { HttpError, requireUser } from "@/lib/auth";
 import { assertSameOrigin, parseJson, route } from "@/lib/api";
 import { BookingInputError, CapacityError, createManualBooking } from "@/lib/bookings";
 import { ADMIN_ROLES } from "@/lib/roles";
+import { MANUAL_MAX_PER_BOOKING } from "@/lib/passes";
 
 export const dynamic = "force-dynamic";
 
@@ -11,9 +12,9 @@ const optInt = (max: number) => z.number().int().min(0).max(max).optional();
 const Body = z.object({
   passType: z.enum(["FAMILY", "DAY", "BEACH"], { error: "Choose a pass." }),
   visitDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date."),
-  headcount: optInt(50),
-  adults: optInt(50),
-  children: optInt(50),
+  headcount: optInt(MANUAL_MAX_PER_BOOKING),
+  adults: optInt(MANUAL_MAX_PER_BOOKING),
+  children: optInt(MANUAL_MAX_PER_BOOKING),
   name: z.string().trim().min(2, "Enter the guest's name.").max(80),
   email: z.string().trim().max(120).optional().default(""),
   phone: z.string().trim().max(30).optional().default(""),

@@ -37,6 +37,7 @@ export function WipayCheckout(props: {
   demo: boolean;
   testCards: { approve: string; decline: string };
   cancelUrl: string;
+  viewKey: string;
   closed: boolean;
 }) {
   const [phase, setPhase] = useState<Phase>("form");
@@ -60,7 +61,7 @@ export function WipayCheckout(props: {
     setPhase("processing");
     const started = Date.now();
     try {
-      const r = await api<{ approved: boolean; callbackUrl: string }>("/api/payments/wipay/sim-submit", { ref: props.txRef, number, expiry, cvv, name });
+      const r = await api<{ approved: boolean; callbackUrl: string }>("/api/payments/wipay/sim-submit", { ref: props.txRef, k: props.viewKey, number, expiry, cvv, name });
       // Realistic authorisation delay.
       await new Promise((res) => setTimeout(res, Math.max(0, 1600 - (Date.now() - started))));
       setPhase(r.approved ? "approved" : "declined");

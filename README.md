@@ -125,7 +125,7 @@ vercel.json                Vercel Cron for the daily credit expiry
 - **Booking**: pass type, visit date, headcount (Beach Entry also stores adults and children), contact details, amount, credits, status (`pending_payment` → `confirmed` / `payment_failed` / `cancelled`), source (`online` / `comp` / `paid_offline`).
 - **Account**: one per confirmed booking. It holds the opaque QR `token`, its `tokenHash`, and a status of `pending` → `checked_in` → `expired`. **It has no balance column.**
 - **Wristband**: a pre-printed code, optionally linked to an account, which can be deactivated.
-- **LedgerEntry**: **append-only** signed amounts: `purchase` (+), `top_up` (+), `charge` (−), `expiry` (−), `adjustment` (±). It also stores the outlet, staff, payment and order, plus an optional unique `dedupeKey` for idempotency (`purchase:<bookingId>`, `expiry:<accountId>`, `refund:<orderId>`).
+- **LedgerEntry**: **append-only** signed amounts: `purchase` (+), `top_up` (+), `charge` (−), `expiry` (−), `adjustment` (±). It also stores the outlet, staff, payment and order, plus an optional unique `dedupeKey` for idempotency (`purchase:<bookingId>`, `expiry:<accountId>` (later expiries of credits that arrived afterwards: `expiry:<accountId>:<n>`), `refund:<orderId>`, `expiry:refund:<orderId>`).
 - **Order** / **OrderItem**: POS sales; prices are copied from the menu at the time of sale.
 - **Payment**: every movement of money, online or in person, with `method`, `provider`, `providerRef` and `status`.
 - **SimTransaction**: state held by the simulated providers (a stand-in for WiPay's and Lynk's own servers).
@@ -148,12 +148,12 @@ A balance is always `SUM(amount)` over the account's ledger entries. A Postgres 
 
 - A booking QR encodes `https://<app>/q/SBI1.<token>.<sig>`. The token is a **128-bit random** value (base64url); the signature is a truncated **HMAC-SHA256** with `QR_SIGNING_SECRET`. The code holds no personal data and no balance.
 - A wristband code is `SBW1.<96-bit id>.<sig>`, signed with a different HMAC domain so a wristband signature can't be reused as a QR signature.
-- All validation happens on the server in `resolveScan()`, in this order: HMAC check → DB lookup → rules (not valid before the date, expired after it, cancelled, deactivated band, **spending requires checked in**, credits blocked after the expiry time). It is **rate-limited** (120 scans/min per staff member (the client-sent device id is not part of the key); 20/min per IP for public views) and **every attempt is logged** to ScanLog.
+- All validation happens on the server in `resolveScan()`, in this order: HMAC check → DB lookup → rules (cancelled booking, expired after the date, not valid before it, deactivated band, **spending requires checked in**, credits blocked after the expiry time). It is **rate-limited** (120 scans/min per staff member (the client-sent device id is not part of the key); 20/min per IP for public views) and **every attempt is logged** to ScanLog.
 - Before check-in the QR does not work at outlets. Wristbands can only be linked to a checked-in account on its visit date, at most one per person on the booking. A deactivated band is rejected everywhere and can't be re-linked.
 
 ### Offline gate manifest
 
-- `GET /api/gate/manifest` returns today's valid entries: the **sha256 hashes** of tokens and wristband codes (never the codes themselves) with the name, pass, headcount and status. They are signed with **Ed25519** (key derived from `QR_SIGNING_SECRET`).
+- `GET /api/gate/manifest` returns today's valid entries: the **sha256 hashes** of the full signed QR payloads (`SBI1.<token>.<sig>`) and wristband codes (never the codes themselves, and a code with a forged signature never matches) with the name, pass, headcount and status. They are signed with **Ed25519** (key derived from `QR_SIGNING_SECRET`).
 - The gate page has the public key built in. The tablet verifies the signature with WebCrypto before it trusts a cached list (stored in `localStorage`), and refuses a list that isn't for today.
 - Offline, a scan is hashed in the browser and looked up in the cached list. Check-ins are queued with a `clientEventId` and the tablet's timestamp, and the tablet marks each guest locally so it won't check them in twice. On reconnect the queue syncs through `POST /api/gate/sync`, which reports each event as synced, already synced, or a conflict (already checked in elsewhere).
 
@@ -254,7 +254,7 @@ Test-only variable: `TEST_DATABASE_URL` (see [Tests](#tests)). Playwright run: `
 { "crons": [{ "path": "/api/cron/expire-credits", "schedule": "0 22 * * *" }] }
 ```
 
-Vercel Cron runs in **UTC**. `0 22 * * *` is **17:00 America/Jamaica** (UTC−5, Jamaica has no daylight saving time). Vercel calls the route with `Authorization: Bearer $CRON_SECRET`. The job writes one `expiry` ledger entry per account with leftover credits and marks accounts from earlier days as `expired`. It is idempotent, so a repeat or overlapping run does nothing extra.
+Vercel Cron runs in **UTC**. `0 22 * * *` is **17:00 America/Jamaica** (UTC−5, Jamaica has no daylight saving time). Vercel calls the route with `Authorization: Bearer $CRON_SECRET`. The job writes an `expiry` ledger entry for each account with leftover credits (balance re-read under the account lock) and marks accounts from earlier days as `expired`. It is idempotent, so a repeat or overlapping run does nothing extra.
 
 - **The expiry setting and the cron schedule are separate.** Changing *Credit expiry time* in Settings changes when charges are blocked and what the patron is told immediately. The ledger entry, however, is written when the cron runs. If you change the expiry time, **also change the cron schedule** in `vercel.json` (local time + 5 hours, in UTC) and redeploy.
 - **Hobby plan limits:** cron jobs on Vercel Hobby run at most once a day, and the invocation time isn't guaranteed to the minute (it can land any time within the hour). That is fine for this job: charges are blocked from 5:00 PM by the clock check in `recordSale` and `topUp` whatever the cron timing, and the job catches up on anything it missed. On Pro, invocations are on time.
@@ -390,7 +390,7 @@ What is covered (49 tests):
 | `gate.test.ts` | **Concurrent check-ins** → exactly one; the **same clientEventId** synced twice → duplicate; check-in only on the date ("not valid until …"); cancelled bookings; forged codes logged; scan rate limit; **wristband limit = headcount**, **deactivated band rejected**, replacement band; concurrent links; Ed25519 manifest verifies, holds hashes only and covers only today |
 | `payments.test.ts` | Checkout input validation; **WiPay tampered hash, amount, order or missing hash → `handleWebhook` returns null, nothing changes**; a declined card can't be turned into a success; **`applyPaymentResult` is idempotent** (5 calls, some concurrent → one account, one purchase entry, one email); Lynk webhook signature; a late payment on a sold-out date is auto-refunded |
 
-Notes: concurrency tests trigger Postgres serialization retries, and Prisma prints those as `prisma:error … write conflict` lines. That is expected: the retries are the mechanism being tested. The fixture uses a 23:59 credit expiry so the suite works at any time of day, except in the minute before midnight in Jamaica. Test-only shim: `tests/preload.cjs` stubs `next/navigation`, which `src/lib/auth.ts` imports and which can't load outside Next.js.
+Notes: concurrency tests trigger Postgres serialization retries, and Prisma prints those as `prisma:error … write conflict` lines. That is expected: the retries are the mechanism being tested. The fixture uses a 23:59 credit expiry so the suite works at any time of day, except in the minute before midnight in Jamaica. Lib modules import `HttpError` from `src/lib/http-error.ts` (not `auth.ts`), so the suite needs no `next/*` shims.
 
 ### Browser end-to-end demo run: `npm run test:e2e`
 

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SignOutButton } from "@/components/staff/SignOutButton";
 import { requirePageUser } from "@/lib/auth";
 import { REPORT_ROLES, ROLE_LABELS } from "@/lib/roles";
 
@@ -33,9 +34,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
             <Link href="/staff" className="border-2 border-white px-3 py-1">
               Staff apps
             </Link>
-            <form action="/api/auth/logout" method="post">
-              <button className="border-2 border-ink bg-sun px-3 py-1 text-ink">Sign out</button>
-            </form>
+            <SignOutButton className="border-2 border-ink bg-sun px-3 py-1 text-ink" />
           </div>
         </div>
         <nav className="flex gap-1 overflow-x-auto bg-ink px-2">

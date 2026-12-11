@@ -30,6 +30,21 @@ export function bookingPath(ref: string, viewKey: string): string {
   return `/booking/${encodeURIComponent(ref)}?k=${encodeURIComponent(viewKey)}`;
 }
 
+/**
+ * Our (simulated) hosted payment pages need the booking's viewKey: the provider ref alone is printed on
+ * receipts/emails/admin screens and must not unlock the booking (QR + credits).
+ */
+export function payPath(provider: string, providerRef: string, viewKey: string): string {
+  return `/pay/${encodeURIComponent(provider)}/${encodeURIComponent(providerRef)}?k=${encodeURIComponent(viewKey)}`;
+}
+
+/** The provider's hosted-page URL as a path; our own /pay/* pages get the viewKey appended. */
+export function hostedPagePath(redirectUrl: string, viewKey: string): string {
+  const path = toAppPath(redirectUrl);
+  if (!path.startsWith("/pay/")) return redirectUrl.startsWith("http") ? redirectUrl : path;
+  return `${path}${path.includes("?") ? "&" : "?"}k=${encodeURIComponent(viewKey)}`;
+}
+
 /** IP from a Request (route handlers). */
 export function reqIp(req: Request): string {
   return ipFromHeaders(req.headers);

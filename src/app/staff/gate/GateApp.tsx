@@ -38,7 +38,7 @@ const K_STATS = "sbi_gate_stats_v1";
 type SyncResult = {
   clientEventId: string;
   accountId: string;
-  result: "ok" | "already_checked_in" | "wrong_date" | "not_confirmed" | "duplicate_event" | "not_found" | "error";
+  result: "ok" | "already_checked_in" | "wrong_date" | "not_confirmed" | "duplicate_event" | "not_found" | "other_staff" | "error";
   name?: string;
   message: string;
 };
@@ -61,7 +61,9 @@ function ago(iso: string | undefined, now: number): string {
   return `${Math.round(m / 60)} h ago`;
 }
 
-export function GateApp({ staffName, manifestKey }: { staffName: string; manifestKey: string }) {
+export function GateApp({ staffName, staffId, manifestKey }: { staffName: string; staffId: string; manifestKey: string }) {
+  // Offline check-ins are attributed to the staff member who made them: only that person's queue is shown and synced.
+  const own = useCallback((q: QueuedCheckIn[]) => q.filter((e) => e.staffId === staffId), [staffId]);
   const [navOnline, setNavOnline] = useState(true);
   const [sim, setSim] = useState(false);
   const [netDown, setNetDown] = useState(false);
@@ -76,6 +78,7 @@ export function GateApp({ staffName, manifestKey }: { staffName: string; manifes
   manifestRef.current = manifest;
   const [manifestError, setManifestError] = useState<string | null>(null);
   const [queue, setQueueState] = useState<QueuedCheckIn[]>([]);
+  const [otherQueued, setOtherQueued] = useState(0);
   const [marks, setMarksState] = useState<Record<string, LocalMark>>({});
   const [syncRuns, setSyncRuns] = useState<SyncRun[]>([]);
   const [syncing, setSyncing] = useState(false);
@@ -98,10 +101,21 @@ export function GateApp({ staffName, manifestKey }: { staffName: string; manifes
   const [confirmDeactivate, setConfirmDeactivate] = useState<string | null>(null);
 
   // ---------------------------------------------------------------- persistence helpers
-  const saveQueue = useCallback((q: QueuedCheckIn[]) => {
-    setQueue(q);
-    setQueueState(q);
-  }, []);
+  const showQueue = useCallback(
+    (q: QueuedCheckIn[]) => {
+      const mine = own(q);
+      setQueueState(mine);
+      setOtherQueued(q.length - mine.length);
+    },
+    [own],
+  );
+  const saveQueue = useCallback(
+    (q: QueuedCheckIn[]) => {
+      setQueue(q);
+      showQueue(q);
+    },
+    [showQueue],
+  );
   const saveMarks = useCallback((m: Record<string, LocalMark>) => {
     setMarks(m);
     setMarksState(m);
@@ -148,22 +162,22 @@ export function GateApp({ staffName, manifestKey }: { staffName: string; manifes
 
   const syncQueue = useCallback(async () => {
     if (syncLock.current || offlineRef.current) return;
-    const q = getQueue();
+    const q = own(getQueue());
     if (!q.length) return;
     syncLock.current = true;
     setSyncing(true);
     try {
       const batch = q.slice(0, 500);
       const r = await api<{ results: SyncResult[] }>("/api/gate/sync", {
-        events: batch.map(({ clientEventId, accountId, at }) => ({ clientEventId, accountId, at })),
+        events: batch.map(({ clientEventId, accountId, at }) => ({ clientEventId, accountId, at, staffId })),
       });
       setNetDown(false);
       // Keep only events that hit a transient server error (they retry); everything else is settled.
-      const retry = new Set(r.results.filter((x) => x.result === "error").map((x) => x.clientEventId));
+      const retry = new Set(r.results.filter((x) => x.result === "error" || x.result === "other_staff").map((x) => x.clientEventId));
       const remaining = getQueue().filter((e) => !batch.some((b) => b.clientEventId === e.clientEventId) || retry.has(e.clientEventId));
       saveQueue(remaining);
       const m = getMarks();
-      for (const x of r.results) if (m[x.accountId] && x.result !== "error") m[x.accountId] = { ...m[x.accountId], queued: false };
+      for (const x of r.results) if (m[x.accountId] && !retry.has(x.clientEventId)) m[x.accountId] = { ...m[x.accountId], queued: false };
       saveMarks(m);
       const named = r.results.map((x) => ({ ...x, name: x.name ?? batch.find((b) => b.clientEventId === x.clientEventId)?.name }));
       setSyncRuns((runs) => [{ at: new Date().toISOString(), results: named }, ...runs].slice(0, 5));
@@ -176,13 +190,13 @@ export function GateApp({ staffName, manifestKey }: { staffName: string; manifes
       syncLock.current = false;
       setSyncing(false);
     }
-  }, [refreshManifest, refreshStats, saveMarks, saveQueue]);
+  }, [own, staffId, refreshManifest, refreshStats, saveMarks, saveQueue]);
 
   // ---------------------------------------------------------------- boot + timers
   useEffect(() => {
     setNavOnline(navigator.onLine);
     setSim(getSimOffline());
-    setQueueState(getQueue());
+    showQueue(getQueue());
     setMarksState(getMarks());
     try {
       const st = JSON.parse(localStorage.getItem(K_STATS) ?? "null") as Stats | null;
@@ -249,7 +263,7 @@ export function GateApp({ staffName, manifestKey }: { staffName: string; manifes
       setLinkMsg(null);
       setConfirmDeactivate(null);
       if (offlineRef.current) return lookupOffline(raw);
-      if (getQueue().length) await syncQueue();
+      if (own(getQueue()).length) await syncQueue();
       try {
         const outcome = await api<Outcome>("/api/gate/lookup", { code: raw });
         setView({ src: "online", outcome });
@@ -325,11 +339,11 @@ export function GateApp({ staffName, manifestKey }: { staffName: string; manifes
       const m = getMarks();
       if (m[accountId]) return false; // this tablet already checked them in: never queue twice
       const at = new Date().toISOString();
-      saveQueue([...getQueue(), { clientEventId: crypto.randomUUID(), accountId, at, name, ref }]);
+      saveQueue([...getQueue(), { clientEventId: crypto.randomUUID(), staffId, accountId, at, name, ref }]);
       saveMarks({ ...m, [accountId]: { at, date: jmDateString(), queued: true } });
       return true;
     },
-    [saveMarks, saveQueue],
+    [saveMarks, saveQueue, staffId],
   );
 
   async function checkInOnline(acct: AccountSummary) {
@@ -532,7 +546,7 @@ export function GateApp({ staffName, manifestKey }: { staffName: string; manifes
             </p>
           )}
 
-          {(queue.length > 0 || syncRuns.length > 0) && <SyncPanel queue={queue} runs={syncRuns} />}
+          {(queue.length > 0 || otherQueued > 0 || syncRuns.length > 0) && <SyncPanel queue={queue} otherQueued={otherQueued} runs={syncRuns} />}
         </div>
       </div>
     </main>
@@ -824,6 +838,7 @@ const SYNC_TONE: Record<SyncResult["result"], string> = {
   wrong_date: "bg-coral text-white",
   not_confirmed: "bg-ink text-sun",
   not_found: "bg-ink text-sun",
+  other_staff: "bg-sand",
   error: "bg-ink text-sun",
 };
 const SYNC_LABEL: Record<SyncResult["result"], string> = {
@@ -833,16 +848,22 @@ const SYNC_LABEL: Record<SyncResult["result"], string> = {
   wrong_date: "Wrong date",
   not_confirmed: "Not confirmed",
   not_found: "Not found",
+  other_staff: "Kept",
   error: "Retry",
 };
 
-function SyncPanel({ queue, runs }: { queue: QueuedCheckIn[]; runs: SyncRun[] }) {
+function SyncPanel({ queue, otherQueued, runs }: { queue: QueuedCheckIn[]; otherQueued: number; runs: SyncRun[] }) {
   return (
     <section className="poster-card bg-white" aria-label="Offline sync">
       <div className="border-b-[3px] border-ink bg-sun px-4 py-3">
         <h2 className="font-display text-3xl">Offline check-ins</h2>
       </div>
       <div className="space-y-3 p-4">
+        {otherQueued > 0 && (
+          <p className="border-2 border-ink bg-sand px-3 py-2 text-sm font-bold">
+            {otherQueued} offline check-in{otherQueued === 1 ? " was" : "s were"} made on this tablet by another staff member. They sync when that person signs in here.
+          </p>
+        )}
         {queue.length > 0 && (
           <div>
             <p className="text-xs font-extrabold uppercase tracking-widest">Waiting to sync ({queue.length})</p>

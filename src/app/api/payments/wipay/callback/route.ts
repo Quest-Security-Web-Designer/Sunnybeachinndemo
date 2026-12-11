@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { applyPaymentResult } from "@/lib/bookings";
 import { wipaySim } from "@/lib/payments/wipay-sim";
-import { bookingPath, limitOrThrow, reqIp } from "@/components/checkout/server";
+import { bookingPath, limitOrThrow, payPath, reqIp } from "@/components/checkout/server";
 import { HttpError } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
   const r = await applyPaymentResult(hook.paymentId, hook.status);
   if (!r) return back("/pay/error?reason=invalid");
   // Still pending (should not happen after a hosted-page submit): back to the hosted page.
-  if (r.bookingStatus === "pending_payment" && hook.status === "pending") return back(`/pay/wipay/${encodeURIComponent(hook.providerRef)}`);
+  if (r.bookingStatus === "pending_payment" && hook.status === "pending") return back(payPath("wipay", hook.providerRef, r.viewKey));
   // Confirmed -> confirmation page. Declined -> the same page shows the failure + "Try again" options.
   return back(bookingPath(r.bookingRef, r.viewKey));
 }

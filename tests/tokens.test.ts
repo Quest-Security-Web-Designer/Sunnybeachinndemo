@@ -79,10 +79,13 @@ test("wristband codes: valid verifies, forged rejected, cannot be used as a QR s
 });
 
 test("offline manifest key source matches the server-side hashes", async () => {
-  const { token, tokenHash } = newAccountToken();
+  const { token } = newAccountToken();
   const { code, codeHash } = newWristbandCode();
   const { sha256Hex: browserSha } = await import("../src/lib/tokens-shared");
-  assert.equal(await browserSha(offlineKeySource(parseScanShape(qrUrl(token)))!), tokenHash);
+  // QR entries are keyed on the full signed payload, so a forged signature never matches offline.
+  assert.equal(await browserSha(offlineKeySource(parseScanShape(qrUrl(token)))!), sha256Hex(qrPayload(token)));
+  const forged = forgeSig(qrPayload(token));
+  assert.notEqual(await browserSha(offlineKeySource(parseScanShape(forged))!), sha256Hex(qrPayload(token)));
   assert.equal(await browserSha(offlineKeySource(parseScanShape(code))!), codeHash);
   assert.equal(offlineKeySource(parseScanShape("junk")), null);
 });

@@ -17,7 +17,7 @@ export const GET = route(async () => {
 
 /**
  * Run the credit expiry job now (super_admin). force=true expires TODAY's credits immediately,
- * ignoring the clock — only allowed in DEMO_MODE. Idempotent either way (one expiry entry per account).
+ * ignoring the clock — only allowed in DEMO_MODE. Idempotent either way (only positive balances are expired, under the account lock).
  */
 export const POST = route(async (req: Request) => {
   assertSameOrigin(req);

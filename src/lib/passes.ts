@@ -6,6 +6,8 @@ import { formatHhmm } from "./time";
 export const FAMILY_MAX_PEOPLE = 4;
 /** Sanity cap on a single online Beach Entry booking. */
 export const BEACH_MAX_PER_BOOKING = 20;
+/** Admin manual bookings (WhatsApp/email guest lists) may be larger than the online limit. */
+export const MANUAL_MAX_PER_BOOKING = 50;
 
 export const PASS_TYPES: PassType[] = ["FAMILY", "DAY", "BEACH"];
 
@@ -34,8 +36,12 @@ export function passTagline(t: PassType, s: Settings): string {
   }
 }
 
-/** Bullet list of what a pass includes (used on the site, checkout and the email). */
-export function passIncludes(t: PassType, s: Settings): string[] {
+/**
+ * Bullet list of what a pass includes (used on the site, checkout and the email).
+ * `credits`: for an existing booking pass booking.creditsJmd, so the list matches what was actually loaded
+ * even if the settings have changed since.
+ */
+export function passIncludes(t: PassType, s: Settings, credits?: number): string[] {
   const exp = formatHhmm(s.creditExpiryTime);
   const common = [
     "Beach access: private beach with loungers and the pier",
@@ -46,7 +52,7 @@ export function passIncludes(t: PassType, s: Settings): string[] {
       return [
         `Entry for up to ${FAMILY_MAX_PEOPLE} people on your chosen date`,
         ...common,
-        `${s.familyPassCredits.toLocaleString("en-JM")} credits on ONE shared account and ONE QR code`,
+        `${(credits ?? s.familyPassCredits).toLocaleString("en-JM")} credits on ONE shared account and ONE QR code`,
         "Spend credits at Marhaba, Club Inn Bar and Club Inn Night Club",
         "Wristbands for each member can be linked at the gate",
         `Credits expire at ${exp} on the day. Leftover credits are not refunded.`,
@@ -55,7 +61,7 @@ export function passIncludes(t: PassType, s: Settings): string[] {
       return [
         "Entry for 1 person on your chosen date",
         ...common,
-        `${s.dayPassCredits.toLocaleString("en-JM")} credits to spend at Marhaba, Club Inn Bar and Club Inn Night Club`,
+        `${(credits ?? s.dayPassCredits).toLocaleString("en-JM")} credits to spend at Marhaba, Club Inn Bar and Club Inn Night Club`,
         `Credits expire at ${exp} on the day. Leftover credits are not refunded.`,
       ];
     case "BEACH":
@@ -76,7 +82,7 @@ function int(n: unknown): number | null {
 }
 
 /** Validate a pass request and compute the price + credits from current settings. Server is the source of truth. */
-export function quotePass(s: Settings, input: QuoteInput): { ok: true; quote: Quote } | { ok: false; error: string } {
+export function quotePass(s: Settings, input: QuoteInput, opts: { maxBeach?: number } = {}): { ok: true; quote: Quote } | { ok: false; error: string } {
   switch (input.passType) {
     case "FAMILY": {
       const h = int(input.headcount);
@@ -94,7 +100,8 @@ export function quotePass(s: Settings, input: QuoteInput): { ok: true; quote: Qu
       const c = int(input.children ?? 0);
       if (a === null || c === null || a < 0 || c < 0) return { ok: false, error: "Enter the number of people aged 12+ and under 12." };
       if (a < 1) return { ok: false, error: "At least one person aged 12+ is required." };
-      if (a + c > BEACH_MAX_PER_BOOKING) return { ok: false, error: `Book at most ${BEACH_MAX_PER_BOOKING} people at once. WhatsApp us for larger groups.` };
+      const max = opts.maxBeach ?? BEACH_MAX_PER_BOOKING;
+      if (a + c > max) return { ok: false, error: opts.maxBeach === undefined ? `Book at most ${max} people at once. WhatsApp us for larger groups.` : `At most ${max} people per booking. Split larger groups into several bookings.` };
       return {
         ok: true,
         quote: { passType: "BEACH", headcount: a + c, adults: a, children: c, amountJmd: a * s.beachAdultPriceJmd + c * s.beachChildPriceJmd, creditsJmd: 0 },

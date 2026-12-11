@@ -4,17 +4,19 @@ import { notFound, redirect } from "next/navigation";
 import { env } from "@/lib/env";
 import { lynkQrPayload } from "@/lib/payments/lynk-sim";
 import { getSettings } from "@/lib/settings";
-import { bookingPath, loadSimCheckout, syncProviderPayment } from "@/components/checkout/server";
+import { bookingPath, loadSimCheckout, safeKeyEq, syncProviderPayment } from "@/components/checkout/server";
 import { LynkCheckout } from "@/components/checkout/lynk-checkout";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: { absolute: "Pay with Lynk" } };
 
 /** SIMULATED Lynk request-to-pay screen. */
-export default async function LynkPage({ params }: { params: Promise<{ ref: string }> }) {
+export default async function LynkPage({ params, searchParams }: { params: Promise<{ ref: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { ref } = await params;
+  const { k } = await searchParams;
   const c = await loadSimCheckout("lynk", ref);
-  if (!c) notFound();
+  // The viewKey is required: the provider ref alone (printed on receipts) must not unlock the booking.
+  if (!c || !safeKeyEq(c.booking.viewKey, typeof k === "string" ? k : null)) notFound();
   if (c.sim.status === "approved" || c.sim.status === "refunded") {
     const r = await syncProviderPayment(ref);
     redirect(bookingPath(r?.booking.ref ?? c.booking.ref, c.booking.viewKey));

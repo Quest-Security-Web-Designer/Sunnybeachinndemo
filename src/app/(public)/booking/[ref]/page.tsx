@@ -9,7 +9,7 @@ import { PASS_NAMES, passIncludes } from "@/lib/passes";
 import { getSettings } from "@/lib/settings";
 import { dbToDate, formatHhmm, formatJmDate, formatJmDateTime } from "@/lib/time";
 import { qrUrl } from "@/lib/tokens";
-import { safeKeyEq, syncProviderPayment } from "@/components/checkout/server";
+import { payPath, safeKeyEq, syncProviderPayment } from "@/components/checkout/server";
 import { RetryPayment } from "@/components/checkout/retry-payment";
 import { AutoRefresh, PrintButton } from "@/components/checkout/client-bits";
 import { Stamp } from "@/components/brand";
@@ -58,7 +58,7 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
   const people = b.passType === "BEACH" ? `${b.adults} aged 12+${b.children ? ` · ${b.children} under 12` : ""}` : `${b.headcount} ${b.headcount === 1 ? "person" : "people"}`;
 
   if (b.status === "pending_payment") {
-    const cont = lastPayment?.status === "pending" && lastPayment.providerRef ? `/pay/${lastPayment.provider}/${lastPayment.providerRef}` : null;
+    const cont = lastPayment?.status === "pending" && lastPayment.providerRef ? payPath(lastPayment.provider, lastPayment.providerRef, b.viewKey) : null;
     return (
       <StatusShell tone="bg-sun" title="Payment processing" kicker={b.ref}>
         <AutoRefresh ms={3000} />
@@ -104,13 +104,17 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
   }
 
   if (b.status === "cancelled" || !b.account) {
-    const refunded = b.payments.some((p) => p.status === "refunded");
+    const refundedPay = b.payments.find((p) => p.kind === "booking" && p.status === "refunded");
+    const refundDue = b.payments.some((p) => p.kind === "booking" && p.status === "succeeded" && (p.meta as { needsManualRefund?: boolean } | null)?.needsManualRefund);
+    const refundReason = (refundedPay?.meta as { reason?: string } | null)?.reason;
     return (
       <StatusShell tone="bg-ink text-sand" title="Booking cancelled" kicker={b.ref}>
         <p className="text-lg font-bold">
-          {refunded
-            ? "The date sold out while your payment was processing, so your payment has been refunded in full."
-            : "This booking has been cancelled and its QR code no longer works."}
+          {refundedPay
+            ? `${refundReason ?? "This booking could not be completed"}, so your payment has been refunded in full.`
+            : refundDue
+              ? "This booking could not be completed after your payment went through. Your refund is in progress and our team will contact you."
+              : "This booking has been cancelled and its QR code no longer works."}
         </p>
         <p className="mt-3">
           Questions? WhatsApp{" "}
@@ -131,7 +135,7 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
   const paid = b.payments.find((p) => p.status === "succeeded");
   const qrSvg = await QRCode.toString(qrUrl(account.token), { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#0A0A0A", light: "#FFFFFF" } });
   const email = b.emails[0];
-  const includes = passIncludes(b.passType, settings);
+  const includes = passIncludes(b.passType, settings, b.creditsJmd);
   const k2 = encodeURIComponent(b.viewKey);
 
   return (

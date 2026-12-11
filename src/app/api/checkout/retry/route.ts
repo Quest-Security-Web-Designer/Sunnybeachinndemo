@@ -4,7 +4,7 @@ import { HttpError } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { startCheckout } from "@/lib/bookings";
 import { dbToDate } from "@/lib/time";
-import { bookingPath, checkoutError, limitOrThrow, reqIp, safeKeyEq, toAppPath } from "@/components/checkout/server";
+import { bookingPath, checkoutError, hostedPagePath, limitOrThrow, reqIp, safeKeyEq } from "@/components/checkout/server";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +42,7 @@ export const POST = route(async (req: Request) => {
       phone: booking.phone,
       provider: b.provider,
     });
-    return Response.json({ bookingRef: r.bookingRef, redirectUrl: toAppPath(r.redirectUrl) });
+    return Response.json({ bookingRef: r.bookingRef, redirectUrl: hostedPagePath(r.redirectUrl, r.viewKey) });
   } catch (e) {
     checkoutError(e);
   }

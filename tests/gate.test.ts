@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
 import { buildGateManifest, checkInAccount, deactivateWristband, linkWristband } from "../src/lib/gate";
 import { resolveScan } from "../src/lib/scan";
+import { SCAN_LIMIT } from "../src/lib/ratelimit";
 import { recordSale } from "../src/lib/sales";
 import { getBalance } from "../src/lib/ledger";
 import { formatJmDate } from "../src/lib/time";
+import { qrPayload, sha256Hex } from "../src/lib/tokens";
 import { device, makeBooking, makeWristbands, prisma, resetDb, seedFixture, tomorrow, type Fixture } from "./helpers";
 
 let fx: Fixture;
@@ -61,10 +63,10 @@ test("cancelled bookings can't be checked in; forged codes are logged as invalid
   assert.deepEqual([log.result, log.staffId, log.location, log.accountId], ["bad_signature", fx.gate.id, "gate", null]);
 });
 
-test("scans are rate-limited per staff + device", async () => {
-  const dev = device();
+test("scans are rate-limited per staff user; rotating the device id doesn't reset the limit", async () => {
+  const u = await prisma.user.create({ data: { email: "ratelimit@test", name: "rl", passwordHash: "x", role: "gate_staff" } });
   const outcomes = [];
-  for (let i = 0; i < 62; i++) outcomes.push((await resolveScan("junk", { action: "gate_lookup", staffId: fx.gate.id, deviceId: dev })).result);
+  for (let i = 0; i < SCAN_LIMIT.limit + 2; i++) outcomes.push((await resolveScan("junk", { action: "gate_lookup", staffId: u.id, deviceId: device() })).result);
   assert.equal(outcomes.filter((r) => r === "rate_limited").length, 2);
 });
 
@@ -128,7 +130,8 @@ test("offline gate manifest: Ed25519-signed, holds only hashes (no raw tokens)",
   assert.equal(verify(null, Buffer.from(body.replace('"pending"', '"checked_in"')), key, Buffer.from(signature, "base64url")), false);
   assert.equal(manifest.date, fx.today);
   const entry = manifest.entries.find((e) => e.accountId === account.id);
-  assert.ok(entry && entry.k === account.tokenHash && entry.status === "pending");
+  assert.ok(entry && entry.k === sha256Hex(qrPayload(account.token)) && entry.status === "pending");
+  assert.notEqual(entry.k, account.tokenHash, "keyed on the signed payload, not the bare token");
   assert.ok(!body.includes(account.token), "the raw token never leaves the server");
   const tomorrowBooking = await makeBooking(fx, { passType: "DAY", date: tomorrow() });
   const m2 = await buildGateManifest();

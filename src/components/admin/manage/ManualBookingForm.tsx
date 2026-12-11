@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { api, ApiError } from "@/lib/client";
 import { formatJmd } from "@/lib/money";
-import { FAMILY_MAX_PEOPLE, PASS_NAMES } from "@/lib/passes";
+import { FAMILY_MAX_PEOPLE, MANUAL_MAX_PER_BOOKING, PASS_NAMES } from "@/lib/passes";
 import { ErrorBox, errText } from "./client";
 
 type PassType = "FAMILY" | "DAY" | "BEACH";
@@ -129,11 +129,11 @@ export function ManualBookingForm(props: {
             <div className="grid grid-cols-2 gap-3">
               <label className="flex flex-col gap-1">
                 <span className={lbl}>Aged 12+</span>
-                <input type="number" min={1} max={50} required value={adults} onChange={(e) => setAdults(Math.max(0, Math.floor(Number(e.target.value) || 0)))} className={input} />
+                <input type="number" min={1} max={MANUAL_MAX_PER_BOOKING} required value={adults} onChange={(e) => setAdults(Math.max(0, Math.floor(Number(e.target.value) || 0)))} className={input} />
               </label>
               <label className="flex flex-col gap-1">
                 <span className={lbl}>Under 12</span>
-                <input type="number" min={0} max={50} value={children} onChange={(e) => setChildren(Math.max(0, Math.floor(Number(e.target.value) || 0)))} className={input} />
+                <input type="number" min={0} max={MANUAL_MAX_PER_BOOKING} value={children} onChange={(e) => setChildren(Math.max(0, Math.floor(Number(e.target.value) || 0)))} className={input} />
               </label>
             </div>
           )}

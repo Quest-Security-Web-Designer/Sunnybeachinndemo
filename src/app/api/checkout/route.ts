@@ -3,7 +3,7 @@ import { assertSameOrigin, parseJson, route } from "@/lib/api";
 import { HttpError } from "@/lib/auth";
 import { startCheckout } from "@/lib/bookings";
 import { passFromSlug } from "@/lib/passes";
-import { bookingPath, checkoutError, limitOrThrow, reqIp, toAppPath } from "@/components/checkout/server";
+import { bookingPath, checkoutError, hostedPagePath, limitOrThrow, reqIp } from "@/components/checkout/server";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +25,11 @@ const Body = z.object({
  */
 export const POST = route(async (req: Request) => {
   assertSameOrigin(req);
-  await limitOrThrow(`checkout:${reqIp(req)}`, 20, 600);
+  const ip = reqIp(req);
+  await limitOrThrow(`checkout:${ip}`, 20, 600);
   const b = await parseJson(req, Body);
+  // Unpaid checkouts hold capacity: also cap holds per client per date (stops one client selling out a date).
+  if (/^\d{4}-\d{2}-\d{2}$/.test(b.visitDate)) await limitOrThrow(`checkout:${ip}:${b.visitDate}`, 3, 900);
   const passType = passFromSlug(b.pass) ?? (["FAMILY", "DAY", "BEACH"].includes(b.pass) ? (b.pass as "FAMILY" | "DAY" | "BEACH") : null);
   if (!passType) throw new HttpError(400, "Choose a pass.");
   try {
@@ -41,7 +44,7 @@ export const POST = route(async (req: Request) => {
       phone: b.phone,
       provider: b.provider,
     });
-    return Response.json({ bookingRef: r.bookingRef, redirectUrl: toAppPath(r.redirectUrl), bookingUrl: bookingPath(r.bookingRef, r.viewKey) });
+    return Response.json({ bookingRef: r.bookingRef, redirectUrl: hostedPagePath(r.redirectUrl, r.viewKey), bookingUrl: bookingPath(r.bookingRef, r.viewKey) });
   } catch (e) {
     checkoutError(e);
   }

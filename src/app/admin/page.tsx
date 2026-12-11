@@ -354,7 +354,7 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
                   "never"
                 )}
               </p>
-              <p className="text-xs text-ink/70">Leftover credits are forfeited, not refunded. Each account gets at most one expiry entry, so running the job again is safe.</p>
+              <p className="text-xs text-ink/70">Leftover credits are forfeited, not refunded. Running the job again is safe: it only expires balances that are still above zero.</p>
             </div>
             <div className="space-y-2">
               {env.demoMode ? (

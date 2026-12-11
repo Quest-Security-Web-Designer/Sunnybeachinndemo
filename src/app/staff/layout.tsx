@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SignOutButton } from "@/components/staff/SignOutButton";
 import { getCurrentUser } from "@/lib/auth";
 import { ROLE_LABELS } from "@/lib/roles";
 
@@ -23,9 +24,7 @@ export default async function StaffLayout({ children }: { children: React.ReactN
                 Admin
               </Link>
             )}
-            <form action="/api/auth/logout" method="post">
-              <button className="border-2 border-ink bg-ink px-3 py-1 text-sun">Sign out</button>
-            </form>
+            <SignOutButton className="border-2 border-ink bg-ink px-3 py-1 text-sun" />
           </div>
         </header>
       )}

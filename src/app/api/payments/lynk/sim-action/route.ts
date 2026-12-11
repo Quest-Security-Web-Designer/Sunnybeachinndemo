@@ -2,12 +2,13 @@ import { z } from "zod";
 import { assertSameOrigin, parseJson, route } from "@/lib/api";
 import { HttpError } from "@/lib/auth";
 import { lynkSimAct } from "@/lib/payments/lynk-sim";
-import { bookingPath, limitOrThrow, loadSimCheckout, processLynkWebhook, reqIp, signedLynkRequest } from "@/components/checkout/server";
+import { bookingPath, limitOrThrow, loadSimCheckout, processLynkWebhook, reqIp, safeKeyEq, signedLynkRequest } from "@/components/checkout/server";
 
 export const dynamic = "force-dynamic";
 
 const Body = z.object({
   ref: z.string().min(6).max(40),
+  k: z.string().max(64).optional(),
   action: z.enum(["request", "approve", "decline"]),
   phone: z.string().max(30).optional(),
 });
@@ -22,7 +23,7 @@ export const POST = route(async (req: Request) => {
   await limitOrThrow(`lynk-sim:${reqIp(req)}`, 30, 600);
   const b = await parseJson(req, Body);
   const c = await loadSimCheckout("lynk", b.ref);
-  if (!c) throw new HttpError(404, "Payment request not found.");
+  if (!c || !safeKeyEq(c.booking.viewKey, b.k)) throw new HttpError(404, "Payment request not found.");
   const r = await lynkSimAct(b.ref, b.action, b.phone);
   if (!r.ok) throw new HttpError(409, r.error);
   if (!("webhook" in r) || !r.webhook) return Response.json({ status: r.status });

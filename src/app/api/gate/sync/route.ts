@@ -15,6 +15,8 @@ const Body = z.object({
       z.object({
         clientEventId: z.uuid(),
         accountId: z.string().min(1).max(64),
+        /** The staff member who admitted the guest offline. Only they can sync it. */
+        staffId: z.string().max(64).optional(),
         at: z.iso.datetime({ offset: true }),
       }),
     )
@@ -25,7 +27,7 @@ const Body = z.object({
 type SyncResult = {
   clientEventId: string;
   accountId: string;
-  result: "ok" | "already_checked_in" | "wrong_date" | "not_confirmed" | "duplicate_event" | "not_found" | "error";
+  result: "ok" | "already_checked_in" | "wrong_date" | "not_confirmed" | "duplicate_event" | "not_found" | "other_staff" | "error";
   name?: string;
   checkedInAt?: string | null;
   message: string;
@@ -55,6 +57,11 @@ export const POST = route(async (req: Request) => {
       continue;
     }
     seen.add(ev.clientEventId);
+    // Check-ins are recorded against the signed-in user, so only the person who queued an event may sync it.
+    if (ev.staffId !== staff.id) {
+      results.push({ ...base, result: "other_staff", message: "Queued by another staff member. That person must sign in on this tablet to sync it." });
+      continue;
+    }
     if (!names.has(ev.accountId)) {
       results.push({ ...base, result: "not_found", message: "Guest account not found." });
       continue;

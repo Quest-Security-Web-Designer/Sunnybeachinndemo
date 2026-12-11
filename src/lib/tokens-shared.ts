@@ -26,9 +26,12 @@ export function parseScanShape(raw: string): ScanShape {
   return { kind: "unknown", payload: s.slice(0, 32) };
 }
 
-/** Lookup key used by the offline gate manifest: sha256 hex of the token (QR) or full code (wristband). */
+/**
+ * Lookup key used by the offline gate manifest: sha256 hex of the FULL signed code ("SBI1.<token>.<sig>" or
+ * "SBW1.<id>.<sig>"), so a code with a valid token but a forged signature doesn't match offline.
+ */
 export function offlineKeySource(shape: ScanShape): string | null {
-  if (shape.kind === "qr") return shape.token;
+  if (shape.kind === "qr") return shape.payload;
   if (shape.kind === "wristband") return shape.payload;
   return null;
 }

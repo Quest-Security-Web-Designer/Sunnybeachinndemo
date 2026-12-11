@@ -9,5 +9,5 @@ export const metadata: Metadata = { title: "Gate" };
 
 export default async function GatePage() {
   const user = await requirePageUser(GATE_ROLES);
-  return <GateApp staffName={user.name} manifestKey={manifestPublicKey()} />;
+  return <GateApp staffName={user.name} staffId={user.id} manifestKey={manifestPublicKey()} />;
 }

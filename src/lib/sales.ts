@@ -1,6 +1,6 @@
 import "server-only";
 import type { PayMethod } from "@prisma/client";
-import { prisma, serializableTx } from "./db";
+import { prisma, serializableTx, type Tx } from "./db";
 import { logActivity } from "./activity";
 import { appendLedger, getBalance, lockAccount } from "./ledger";
 import { isPositiveInt } from "./money";
@@ -9,6 +9,16 @@ import { resolveScan, SCAN_MESSAGES, type AccountSummary, type ScanResult } from
 import { getSettings } from "./settings";
 import { creditExpiryInstant, dbToDate, jmDateString } from "./time";
 import { HttpError } from "./http-error";
+
+/**
+ * Credits for an account are closed (no spending, no top-ups, refunds forfeited) once its visit date has passed,
+ * the expiry time has passed, or it already has an `expiry` ledger entry (e.g. the demo "run expiry now").
+ */
+async function creditsClosed(tx: Tx, a: { id: string; visitDate: Date }, creditExpiryTime: string): Promise<boolean> {
+  const visit = dbToDate(a.visitDate);
+  if (visit < jmDateString() || Date.now() >= creditExpiryInstant(visit, creditExpiryTime).getTime()) return true;
+  return (await tx.ledgerEntry.count({ where: { accountId: a.id, type: "expiry" } })) > 0;
+}
 
 /** In-person methods. Card and Lynk come first in the UI; cash is allowed but discouraged. */
 export const IN_PERSON_METHODS = ["credits", "card", "lynk", "cash"] as const;
@@ -113,7 +123,7 @@ export async function recordSale(input: {
     // Re-check everything inside the transaction.
     const visit = dbToDate(a.visitDate);
     if (a.status !== "checked_in" || visit !== jmDateString()) return { ok: false as const, result: "not_checked_in" as const };
-    if (Date.now() >= creditExpiryInstant(visit, settings.creditExpiryTime).getTime()) return { ok: false as const, result: "credits_expired" as const };
+    if (await creditsClosed(tx, a, settings.creditExpiryTime)) return { ok: false as const, result: "credits_expired" as const };
     if (acct.wristbandId) {
       const w = await tx.wristband.findUnique({ where: { id: acct.wristbandId } });
       if (!w || !w.active || w.accountId !== a.id) return { ok: false as const, result: "deactivated" as const };
@@ -180,7 +190,7 @@ export async function topUp(input: {
     const a = await tx.account.findUniqueOrThrow({ where: { id: r.account.accountId } });
     const visit = dbToDate(a.visitDate);
     if (a.status !== "checked_in" || visit !== jmDateString()) return { ok: false as const, result: "not_checked_in" as const };
-    if (Date.now() >= creditExpiryInstant(visit, settings.creditExpiryTime).getTime()) return { ok: false as const, result: "credits_expired" as const };
+    if (await creditsClosed(tx, a, settings.creditExpiryTime)) return { ok: false as const, result: "credits_expired" as const };
     const payment = await tx.payment.create({
       data: {
         kind: "top_up",
@@ -223,6 +233,10 @@ export async function adjustCredits(input: { staff: SessionUser; accountId: stri
     const balance = await getBalance(input.accountId, tx);
     if (balance + input.amountJmd < 0) throw new HttpError(400, `That would take the balance below zero (balance ${balance}).`);
     const a = await tx.account.findUniqueOrThrow({ where: { id: input.accountId } });
+    // Credits added after expiry could never be spent or expired again: refuse instead.
+    if (input.amountJmd > 0 && (await creditsClosed(tx, a, (await getSettings()).creditExpiryTime))) {
+      throw new HttpError(400, "Credits for this visit have expired, so credits can't be added. Refund by card, Lynk or cash instead.");
+    }
     await appendLedger(tx, { accountId: a.id, type: "adjustment", amount: input.amountJmd, staffId: input.staff.id, note: reason.slice(0, 200) });
     await logActivity(tx, { action: "adjustment", staffId: input.staff.id, accountId: a.id, bookingId: a.bookingId, amountJmd: input.amountJmd, details: { reason } });
     return { balanceAfter: balance + input.amountJmd };
@@ -245,6 +259,11 @@ export async function refundOrder(input: { staff: SessionUser; orderId: string; 
     if (order.method === "credits" && order.accountId) {
       await lockAccount(tx, order.accountId);
       await appendLedger(tx, { accountId: order.accountId, type: "adjustment", amount: order.totalJmd, outletId: order.outletId, staffId: input.staff.id, orderId: order.id, note: `Refund: ${reason}`.slice(0, 200), dedupeKey: `refund:${order.id}` });
+      // Past expiry the refunded credits can't be spent: forfeit them straight away (spec: leftovers are forfeited).
+      const acct = await tx.account.findUniqueOrThrow({ where: { id: order.accountId } });
+      if (await creditsClosed(tx, acct, (await getSettings()).creditExpiryTime)) {
+        await appendLedger(tx, { accountId: acct.id, type: "expiry", amount: -order.totalJmd, orderId: order.id, staffId: input.staff.id, note: "Refunded credits forfeited (credits had expired)", dedupeKey: `expiry:refund:${order.id}` });
+      }
     }
     await logActivity(tx, { action: "refund", staffId: input.staff.id, outletId: order.outletId, accountId: order.accountId, amountJmd: order.totalJmd, method: order.method, details: { orderId: order.id, reason } });
     return { ok: true as const };
