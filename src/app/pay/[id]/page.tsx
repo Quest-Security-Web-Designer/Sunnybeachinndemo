@@ -19,7 +19,7 @@ export default async function Pay({ params, searchParams }: { params: Promise<{ 
         <h2 style={{ fontFamily: "Arial" }}>Sunny Beach Inn</h2>
         <div>{PASSES[t.pass].name} · {t.people} {t.people === 1 ? "person" : "people"} · {t.visit_date}</div>
         <div className="total" style={{ margin: ".8rem 0" }}>{jmd(t.total)}</div>
-        {(declined || t.status === "declined") && <div className="err">Payment declined. No ticket was issued. Start again from the pass page.</div>}
+        {(declined || t.status === "declined") && <div className="err">Payment not completed: declined, or the beach filled up or closed for that day. No ticket was issued and you were not charged.</div>}
         {t.status === "pending" && (
           <form className="big">
             <input type="hidden" name="id" value={id} />

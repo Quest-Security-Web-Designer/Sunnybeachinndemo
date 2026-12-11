@@ -20,7 +20,9 @@ export default async function TicketPage({ params }: { params: Promise<{ id: str
         <div>{t.name} · {t.people} {t.people === 1 ? "person" : "people"}{t.pass !== "day" && t.children ? ` (${t.adults} adult, ${t.children} child)` : ""}</div>
         <div className="muted">Visit date: <b>{t.visit_date}</b></div>
         <div className="qr" style={{ margin: "1rem 0" }} dangerouslySetInnerHTML={{ __html: svg }} />
-        <div className="muted" style={{ fontSize: ".8rem" }}>Ref {id.slice(0, 6).toUpperCase()} · {jmd(t.total)}</div>
+        <div className="muted" style={{ fontSize: ".85rem" }}>Your entry code</div>
+        <div className="refbox">{t.ref}</div>
+        <div className="muted" style={{ fontSize: ".8rem", marginTop: ".4rem" }}>{jmd(t.total)}</div>
       </div>
       <div className="card">
         <h2>On this QR</h2>
@@ -32,8 +34,9 @@ export default async function TicketPage({ params }: { params: Promise<{ id: str
         ) : (
           <p className="none">Entry only. Food, drinks and chairs can be bought on the day.</p>
         )}
+        <div className="notice">Show this QR code (or tell staff your code <b>{t.ref}</b>) at the entrance. No outside food or drinks. Entry closes at 4 PM; the beach closes at 5 PM.</div>
         <p className="muted" style={{ fontSize: ".85rem" }}>Show this QR at the gate. Staff scan the same QR when they hand over your inclusions. Anything extra is paid on the day.</p>
-        <p className="muted" style={{ fontSize: ".85rem" }}>Inside now: {t.inside} of {t.people}</p>
+        <p className="muted" style={{ fontSize: ".85rem" }}>Entered {t.admitted_total} of {t.people} · Left {t.left_total}</p>
       </div>
     </main>
   );

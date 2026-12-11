@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS flow_event (
 );
 CREATE INDEX IF NOT EXISTS flow_event_at ON flow_event(at DESC);
 CREATE INDEX IF NOT EXISTS flow_ticket_date ON flow_ticket(visit_date);
+ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS ref text;
+ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS left_total int NOT NULL DEFAULT 0;
+UPDATE flow_ticket SET ref = upper(substr(md5(id),1,6)) WHERE ref IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS flow_ticket_ref ON flow_ticket(ref);
+CREATE TABLE IF NOT EXISTS flow_setting (key text PRIMARY KEY, value text NOT NULL);
 `;
 
 async function ensureSchema() {
@@ -95,9 +100,11 @@ export type Ticket = {
   lynk_ref: string | null;
   inside: number;
   admitted_total: number;
+  left_total: number;
+  ref: string;
   created_at: Date;
   paid_at: Date | null;
 };
 export type ItemRow = { ticket_id: string; item: string; qty: number; used: number };
 
-export const TICKET_COLS = `id, pass, adults, children, people, extra_chairs, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, inside, admitted_total, created_at, paid_at`;
+export const TICKET_COLS = `id, pass, adults, children, people, extra_chairs, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, inside, admitted_total, left_total, ref, created_at, paid_at`;

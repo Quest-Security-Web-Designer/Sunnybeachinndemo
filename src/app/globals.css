@@ -50,3 +50,13 @@ th{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mu
 .big{display:grid;gap:.6rem;grid-template-columns:1fr 1fr}
 .big .btn{padding:1.1rem;font-size:1.1rem;border-radius:14px}
 footer{color:var(--muted);font-size:.8rem;text-align:center;padding:2rem 1rem}
+.live .stat{font-size:2.4rem}
+.bar{height:12px;background:#e5ecef;border-radius:99px;overflow:hidden;margin:.5rem 0}
+.bar span{display:block;height:100%;transition:width .4s}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--coral);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.3}}
+.refbox{font-family:ui-monospace,Menlo,monospace;font-size:2.2rem;font-weight:800;letter-spacing:.25em;background:var(--ink);color:var(--sun);padding:.4rem 1rem;border-radius:12px;display:inline-block}
+.notice{background:#fff1d6;border-left:5px solid var(--sun);padding:.7rem .9rem;border-radius:8px;margin:.6rem 0}
+.wiz-steps{display:flex;gap:.4rem;justify-content:center;margin-bottom:1rem;flex-wrap:wrap}
+.wiz-steps span{padding:.3rem .8rem;border-radius:99px;background:#e6f1f2;font-size:.85rem;color:var(--muted)}
+.wiz-steps span.on{background:var(--sea);color:#fff}

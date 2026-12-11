@@ -3,14 +3,16 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { scan, gateMove, redeem, type ScanView } from "@/lib/actions";
 import { PASSES } from "@/lib/passes";
 
-export default function Scanner() {
+const KITCHEN_ITEMS = ["small_plate", "drink"];
+
+export default function Scanner({ station = "staff" }: { station?: "staff" | "kitchen" }) {
   const [code, setCode] = useState("");
   const [view, setView] = useState<ScanView | null>(null);
   const [n, setN] = useState(1);
   const [camera, setCamera] = useState(false);
   const [pending, start] = useTransition();
   const scannerRef = useRef<{ stop: () => Promise<void> } | null>(null);
-  const canGate = true;
+  const canGate = station === "staff";
   const canServe = true;
 
   const run = (fn: () => Promise<ScanView>) => start(async () => setView(await fn()));
@@ -46,10 +48,10 @@ export default function Scanner() {
         <button className="btn sea block" onClick={() => setCamera((c) => !c)}>{camera ? "Stop camera" : "Scan QR with camera"}</button>
         <div id="reader" style={{ marginTop: camera ? "1rem" : 0 }} />
         <form onSubmit={(e) => { e.preventDefault(); doScan(code); }} style={{ display: "flex", gap: ".5rem", marginTop: ".8rem" }}>
-          <input type="text" value={code} onChange={(e) => setCode(e.target.value)} placeholder="…or paste the ticket code / link" aria-label="Ticket code" />
+          <input type="text" value={code} autoCapitalize="characters" autoComplete="off" style={{ fontFamily: "ui-monospace,monospace", letterSpacing: ".15em", textTransform: "uppercase" }} onChange={(e) => setCode(e.target.value)} placeholder="…or type the 6-letter code, e.g. K7P2QX" aria-label="Ticket code" />
           <button className="btn" disabled={!code || pending}>Check</button>
         </form>
-        {view?.onSite !== undefined && <p className="muted" style={{ marginBottom: 0 }}>On the beach right now: <b>{view.onSite}</b> / 200</p>}
+        <p className="muted" style={{ marginBottom: 0, fontSize: ".85rem" }}>Camera not working? Type the code printed under the guest's QR.</p>
       </div>
 
       {pending && <p className="muted">Checking…</p>}
@@ -60,14 +62,16 @@ export default function Scanner() {
             <div className="card">
               <h2>{PASSES[t.pass].name}</h2>
               <div>{t.name} · {t.people} {t.people === 1 ? "person" : "people"}{t.pass !== "day" && t.children ? ` (${t.adults} adult, ${t.children} child)` : ""}</div>
-              <div className="muted">Date {t.visit_date} · <span className={`pill ${t.status}`}>{t.status}</span> · Inside now {t.inside}/{t.people}</div>
+              <div className="muted">Code <b>{t.ref}</b> · Date {t.visit_date} · <span className={`pill ${t.status}`}>{t.status}</span></div>
+              <div className="muted">Entered {t.admitted_total}/{t.people} · On beach {t.inside} · Left {t.left_total}</div>
+              {canGate && <div className="notice">No outside food or drinks allowed — check bags at entry.</div>}
 
               {canGate && view.ok && (
                 <div style={{ marginTop: "1rem" }}>
                   <label className="f" htmlFor="n">How many people?</label>
                   <input id="n" type="number" min={1} max={t.people} value={n} onChange={(e) => setN(Math.max(1, Number(e.target.value) || 1))} />
                   <div className="big" style={{ marginTop: ".6rem" }}>
-                    <button className="btn sea" disabled={pending || t.inside >= t.people} onClick={() => run(() => gateMove(t.id, "in", n))}>Check in {n}</button>
+                    <button className="btn sea" disabled={pending || t.admitted_total >= t.people} onClick={() => run(() => gateMove(t.id, "in", n))}>Check in {n}</button>
                     <button className="btn red" disabled={pending || t.inside < 1} onClick={() => run(() => gateMove(t.id, "out", n))}>Record {n} leaving</button>
                   </div>
                 </div>
@@ -75,18 +79,21 @@ export default function Scanner() {
 
               {canServe && view.ok && (
                 <div style={{ marginTop: "1rem" }}>
-                  <h3>Inclusions</h3>
-                  {view.items?.length ? (
+                  <h3>{station === "kitchen" ? "Complimentary food & drink" : "Chairs & umbrellas"}</h3>
+                  {(() => { const list = (view.items ?? []).filter((i) => station === "kitchen" ? KITCHEN_ITEMS.includes(i.item) : !KITCHEN_ITEMS.includes(i.item));
+                    const left = list.reduce((a, i) => a + i.qty - i.used, 0);
+                    return list.length ? (<>
+                    {left === 0 && <div className="notice"><b>All complimentary items claimed.</b> This code now only shows the guest is allowed on the beach. Anything more is paid as normal.</div>}
                     <div className="big">
-                      {view.items.map((i) => (
-                        <button key={i.item} className="btn" disabled={pending || i.used >= i.qty} onClick={() => run(() => redeem(t.id, i.item))}>
+                      {list.map((i) => (
+                        <button key={i.item} className="btn" disabled={pending || i.used >= i.qty} onClick={() => run(() => redeem(t.id, i.item, station))}>
                           Give {i.label}<br /><small>{i.qty - i.used} of {i.qty} left</small>
                         </button>
                       ))}
-                    </div>
+                    </div></>
                   ) : (
-                    <p className="none">Entry only — nothing included. Guest pays for anything they order.</p>
-                  )}
+                    <p className="none">Nothing complimentary here on this pass{t.pass === "entry" ? " (entry only)" : ""}. Guest pays for anything they order.</p>
+                  ); })()}
                 </div>
               )}
             </div>

@@ -2,9 +2,14 @@
 import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
 import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
-import { quote, todayJM, CAPACITY, ITEMS, type PassKey } from "./passes";
+import { quote, todayJM, ITEMS, type PassKey } from "./passes";
+import { closedForToday, getCapacity, taken } from "./capacity";
+import { revalidatePath } from "next/cache";
 
 const STAFF = "Security Guard 1";
+const KITCHEN = "Kitchen";
+const ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+function newRef() { const b = randomBytes(6); let r = ""; for (const x of b) r += ALPHA[x % ALPHA.length]; return r; }
 
 const int = (v: FormDataEntryValue | null) => {
   const n = Number(v ?? 0);
@@ -20,23 +25,30 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
   const date = str(fd.get("date"), 10);
   const today = todayJM();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today) return { error: "Pick today or a future date." };
+  if (closedForToday(date)) return { error: "Bookings for today close at 4 PM (the beach closes at 5 PM). Please pick another day." };
   const name = str(fd.get("name"));
   const phone = str(fd.get("phone"), 30);
   const email = str(fd.get("email"));
   if (name.length < 2 || phone.length < 7 || !/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter your name, phone and a valid email." };
 
   const id = randomBytes(16).toString("base64url");
-  await tx(async (c) => {
+  const full = await tx(async (c) => {
+    await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [date]);
+    const cap = await getCapacity(c);
+    const t = await taken(date, c);
+    if (t + qq.people > cap) return cap - t;
     await c.query(
-      `INSERT INTO flow_ticket (id, pass, adults, children, people, extra_chairs, visit_date, name, phone, email, total)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [id, pass, order.adults, order.children, qq.people, order.extraChairs, date, name, phone, email, qq.total],
+      `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, extra_chairs, visit_date, name, phone, email, total)
+       VALUES ($1,$12,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [id, pass, order.adults, order.children, qq.people, order.extraChairs, date, name, phone, email, qq.total, newRef()],
     );
     for (const [item, qty] of Object.entries(qq.items)) {
       await c.query(`INSERT INTO flow_item (ticket_id, item, qty) VALUES ($1,$2,$3)`, [id, item, qty]);
     }
     await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'order',$2)`, [id, qq.lines.join("; ")]);
+    return null;
   });
+  if (full !== null) return { error: full <= 0 ? "Sorry — the beach is fully booked for that day. A spot opens up whenever someone leaves, so check back soon or pick another day." : `Only ${full} spot${full === 1 ? "" : "s"} left for that day.` };
   redirect(`/pay/${id}`);
 }
 
@@ -44,11 +56,17 @@ export async function lynkApprove(fd: FormData) { return lynkResult(fd, true); }
 export async function lynkDecline(fd: FormData) { return lynkResult(fd, false); }
 
 async function lynkResult(fd: FormData, approve: boolean) {
+  // eslint-disable-next-line prefer-const
   const id = str(fd.get("id"), 40);
   const ref = "LYNK-" + randomBytes(4).toString("hex").toUpperCase();
   await tx(async (c) => {
     const [t] = (await c.query(`SELECT status FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
     if (!t || t.status !== "pending") return; // idempotent: only a pending order can change
+    if (approve) {
+      const [tk] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d, people FROM flow_ticket WHERE id=$1`, [id])).rows;
+      await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [tk.d]);
+      if ((await taken(tk.d, c, id)) + tk.people > (await getCapacity(c)) || closedForToday(tk.d)) { approve = false; }
+    }
     if (approve) {
       await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1`, [id, ref]);
       await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Lynk ${ref}`]);
@@ -66,90 +84,106 @@ export type ScanView = {
   ok: boolean;
   message: string;
   tone: "green" | "amber" | "red";
-  ticket?: Pick<Ticket, "id" | "pass" | "people" | "adults" | "children" | "name" | "visit_date" | "status" | "inside" | "admitted_total">;
+  ticket?: Pick<Ticket, "id" | "ref" | "pass" | "people" | "adults" | "children" | "name" | "visit_date" | "status" | "inside" | "admitted_total" | "left_total">;
   items?: { item: string; label: string; qty: number; used: number }[];
-  onSite?: number;
 };
 
-function parseCode(raw: string): string {
+async function resolve(raw: string): Promise<string | null> {
   const s = raw.trim();
   const m = s.match(/\/ticket\/([A-Za-z0-9_-]{22})/);
   if (m) return m[1];
-  return s.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 22);
+  if (/^[A-Za-z0-9_-]{22}$/.test(s)) return s;
+  const ref = s.toUpperCase().replace(/[\s-]/g, "");
+  if (/^[A-Z0-9]{6}$/.test(ref)) {
+    const [r] = await q<{ id: string }>(`SELECT id FROM flow_ticket WHERE ref=$1`, [ref]);
+    return r?.id ?? null;
+  }
+  return null;
 }
+const BAD = (why: string): ScanView => ({ ok: false, tone: "red", message: why });
 
-async function onSite(): Promise<number> {
-  const [r] = await q<{ n: string }>(`SELECT COALESCE(SUM(inside),0) AS n FROM flow_ticket WHERE visit_date = $1`, [todayJM()]);
-  return Number(r.n);
-}
 
 async function view(id: string, message?: string, tone?: ScanView["tone"]): Promise<ScanView> {
   const [t] = await q<Ticket>(`SELECT ${TICKET_COLS} FROM flow_ticket WHERE id=$1`, [id]);
-  if (!t) return { ok: false, tone: "red", message: "NOT A VALID TICKET — do not admit.", onSite: await onSite() };
+  if (!t) return BAD("CODE NOT FOUND — check the code and try again. Do not admit.");
   const items = (await q<ItemRow>(`SELECT * FROM flow_item WHERE ticket_id=$1 ORDER BY item`, [id])).map((i) => ({ item: i.item, label: ITEMS[i.item] ?? i.item, qty: i.qty, used: i.used }));
   let auto: string;
   let autoTone: ScanView["tone"];
   const today = todayJM();
   if (t.status !== "paid") { auto = "NOT PAID — do not admit."; autoTone = "red"; }
   else if (t.visit_date !== today) { auto = `WRONG DAY — ticket is for ${t.visit_date}.`; autoTone = "red"; }
-  else if (t.inside >= t.people) { auto = `ALL ${t.people} ALREADY INSIDE — do not admit again.`; autoTone = "amber"; }
-  else { auto = `VALID — ${t.people - t.inside} of ${t.people} can enter.`; autoTone = "green"; }
+  else if (t.admitted_total >= t.people) { auto = t.inside ? `VALID TICKET — all ${t.people} already checked in (${t.inside} on the beach).` : `TICKET USED — all ${t.people} have entered and left. Do not admit.`; autoTone = t.inside ? "green" : "amber"; }
+  else { auto = `VALID — ${t.people - t.admitted_total} of ${t.people} can enter.`; autoTone = "green"; }
   return {
     ok: t.status === "paid" && t.visit_date === today,
     message: message ?? auto,
     tone: tone ?? autoTone,
-    ticket: { id: t.id, pass: t.pass, people: t.people, adults: t.adults, children: t.children, name: t.name, visit_date: t.visit_date, status: t.status, inside: t.inside, admitted_total: t.admitted_total },
+    ticket: { id: t.id, ref: t.ref, pass: t.pass, people: t.people, adults: t.adults, children: t.children, name: t.name, visit_date: t.visit_date, status: t.status, inside: t.inside, admitted_total: t.admitted_total, left_total: t.left_total },
     items,
-    onSite: await onSite(),
   };
 }
 
 export async function scan(raw: string): Promise<ScanView> {
-  const id = parseCode(raw);
-  if (id.length !== 22) return { ok: false, tone: "red", message: "NOT A VALID TICKET — do not admit.", onSite: await onSite() };
+  if (!raw.trim()) return BAD("Enter or scan a code first.");
+  const id = await resolve(raw);
+  if (!id) return BAD("CODE NOT FOUND — check the code and try again. Do not admit.");
   return view(id);
 }
 
 export async function gateMove(rawId: string, dir: "in" | "out", n: number): Promise<ScanView> {
-  const id = parseCode(rawId);
+  const id = await resolve(rawId);
+  if (!id) return BAD("CODE NOT FOUND.");
   if (!Number.isInteger(n) || n < 1 || n > 50) return view(id, "Pick how many people.", "red");
   const today = todayJM();
   const res = await tx(async (c) => {
     // Lock the day so two gates can't both take the last spots.
     await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-gate-' || $1))`, [today]);
-    const [t] = (await c.query(`SELECT status, to_char(visit_date,'YYYY-MM-DD') AS d, people, inside FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
-    if (!t) return { msg: "NOT A VALID TICKET — do not admit.", tone: "red" as const };
+    const [t] = (await c.query(`SELECT status, to_char(visit_date,'YYYY-MM-DD') AS d, people, inside, admitted_total FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
+    if (!t) return { msg: "CODE NOT FOUND.", tone: "red" as const };
     if (t.status !== "paid") return { msg: "NOT PAID — do not admit.", tone: "red" as const };
     if (t.d !== today) return { msg: `WRONG DAY — ticket is for ${t.d}.`, tone: "red" as const };
     if (dir === "in") {
-      if (t.inside + n > t.people) return { msg: `Only ${t.people - t.inside} more can enter on this ticket.`, tone: "red" as const };
+      if (closedForToday(today)) return { msg: "ENTRY CLOSED — no entry after 4 PM (beach closes at 5 PM).", tone: "red" as const };
+      if (t.admitted_total + n > t.people) return { msg: t.admitted_total >= t.people ? "Everyone on this ticket has already entered. Do not admit." : `Only ${t.people - t.admitted_total} more can enter on this ticket.`, tone: "red" as const };
+      const cap = await getCapacity(c);
       const [s] = (await c.query(`SELECT COALESCE(SUM(inside),0)::int AS n FROM flow_ticket WHERE visit_date=$1`, [today])).rows;
-      if (s.n + n > CAPACITY) return { msg: `BEACH FULL — ${s.n}/${CAPACITY} on site. Wait for people to leave.`, tone: "red" as const };
+      if (s.n + n > cap) return { msg: `BEACH FULL — ${s.n}/${cap} on the beach. Wait for someone to leave.`, tone: "red" as const };
       await c.query(`UPDATE flow_ticket SET inside = inside + $2, admitted_total = admitted_total + $2 WHERE id=$1`, [id, n]);
       await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'in',$2)`, [id, `${n} entered · ${STAFF}`]);
       return { msg: `ADMITTED ${n}. Welcome!`, tone: "green" as const };
     } else {
       if (n > t.inside) return { msg: `Only ${t.inside} from this ticket are inside.`, tone: "red" as const };
-      await c.query(`UPDATE flow_ticket SET inside = inside - $2 WHERE id=$1`, [id, n]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left · ${STAFF}`]);
-      return { msg: `${n} LEFT — recorded for capacity.`, tone: "amber" as const };
+      await c.query(`UPDATE flow_ticket SET inside = inside - $2, left_total = left_total + $2 WHERE id=$1`, [id, n]);
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left · ${STAFF} · ${n} spot(s) reopened for booking`]);
+      return { msg: `${n} LEFT — ${n} spot${n === 1 ? "" : "s"} now open for booking.`, tone: "amber" as const };
     }
   });
   return view(id, res.msg, res.tone);
 }
 
-export async function redeem(rawId: string, item: string): Promise<ScanView> {
-  const id = parseCode(rawId);
+export async function redeem(rawId: string, item: string, station: "kitchen" | "staff" = "staff"): Promise<ScanView> {
+  const id = await resolve(rawId);
+  if (!id) return BAD("CODE NOT FOUND.");
+  const who = station === "kitchen" ? KITCHEN : STAFF;
   const today = todayJM();
   const res = await tx(async (c) => {
     const [t] = (await c.query(`SELECT status, to_char(visit_date,'YYYY-MM-DD') AS d, inside FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
     if (!t || t.status !== "paid") return { msg: "Not a paid ticket.", tone: "red" as const };
     if (t.d !== today) return { msg: `Ticket is for ${t.d}, not today.`, tone: "red" as const };
-    if (t.inside < 1) return { msg: "Guest hasn't been checked in at the gate.", tone: "red" as const };
+    if (t.inside < 1) return { msg: "Guest isn't checked in on the beach — send them to the gate first.", tone: "red" as const };
     const r = await c.query(`UPDATE flow_item SET used = used + 1 WHERE ticket_id=$1 AND item=$2 AND used < qty RETURNING qty, used`, [id, item]);
     if (!r.rowCount) return { msg: `No ${ITEMS[item] ?? item} left on this ticket — guest pays for extras.`, tone: "red" as const };
-    await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'redeem',$2)`, [id, `${ITEMS[item] ?? item} (${r.rows[0].used}/${r.rows[0].qty}) · ${STAFF}`]);
+    await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'redeem',$2)`, [id, `${ITEMS[item] ?? item} (${r.rows[0].used}/${r.rows[0].qty}) · ${who}`]);
     return { msg: `GIVE 1 ${(ITEMS[item] ?? item).toUpperCase()} (${r.rows[0].used}/${r.rows[0].qty} used)`, tone: "green" as const };
   });
   return view(id, res.msg, res.tone);
+}
+
+export async function setCapacity(fd: FormData) {
+  const n = Number(fd.get("capacity"));
+  if (Number.isInteger(n) && n >= 1 && n <= 1000) {
+    await q(`INSERT INTO flow_setting (key, value) VALUES ('capacity', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [String(n)]);
+    await q(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES (NULL, 'setting', $1)`, [`Capacity set to ${n} · Mrs Dibbs`]);
+  }
+  revalidatePath("/admin");
 }

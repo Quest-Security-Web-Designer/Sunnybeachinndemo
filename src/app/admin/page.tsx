@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { q, TICKET_COLS, type Ticket } from "@/lib/db";
-import { PASSES, ITEMS, jmd, todayJM, CAPACITY } from "@/lib/passes";
+import { PASSES, ITEMS, jmd, todayJM } from "@/lib/passes";
+import { getCapacity } from "@/lib/capacity";
+import { setCapacity } from "@/lib/actions";
+import LiveTracker from "../LiveTracker";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +12,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const today = todayJM();
   const date = /^\d{4}-\d{2}-\d{2}$/.test(sp.date ?? "") ? sp.date! : today;
 
+  const CAPACITY = await getCapacity();
   const tickets = await q<Ticket>(`SELECT ${TICKET_COLS} FROM flow_ticket WHERE visit_date=$1 ORDER BY created_at DESC`, [date]);
   const paid = tickets.filter((t) => t.status === "paid");
   const revenue = paid.reduce((s, t) => s + t.total, 0);
@@ -31,11 +35,16 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         <div><h1 style={{ marginBottom: 0 }}>Admin · {date === today ? "Today" : date}</h1><p className="muted" style={{ marginTop: ".2rem" }}>Signed in as <b>Mrs Dibbs</b></p></div>
         <div style={{ display: "flex", gap: ".5rem", alignItems: "center" }}>
           <form style={{ display: "flex", gap: ".4rem" }}><input type="date" name="date" defaultValue={date} /><button className="btn">Go</button></form>
-          <Link className="btn sea" href="/staff">Scanner</Link>
+          <a className="btn sea" href="/staff" target="sbi-staff">Staff</a><a className="btn sea" href="/kitchen" target="sbi-kitchen">Kitchen</a>
           
         </div>
       </div>
 
+      {date === today && <LiveTracker />}
+      <form action={setCapacity} className="card" style={{ display: "flex", gap: ".6rem", alignItems: "center", flexWrap: "wrap" }}>
+        <b>Beach capacity</b><input type="number" name="capacity" min={1} max={1000} defaultValue={CAPACITY} style={{ width: 110 }} />
+        <button className="btn">Save</button><span className="muted" style={{ fontSize: ".85rem" }}>Demo tip: set it low (e.g. 5) to show the beach filling up and a spot reopening when someone leaves.</span>
+      </form>
       <div className="grid">
         <div className="card"><div className="muted">Sales (paid)</div><div className="stat">{jmd(revenue)}</div><small className="muted">{paid.length} tickets via Lynk</small></div>
         <div className="card"><div className="muted">On the beach now</div><div className="stat">{inside}<small> / {CAPACITY}</small></div><small className="muted">{CAPACITY - inside} spaces left</small></div>
@@ -61,17 +70,17 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         <h2>Tickets</h2>
         <div className="tablewrap">
           <table>
-            <thead><tr><th>Ref</th><th>Guest</th><th>Pass</th><th>People</th><th>Total</th><th>Status</th><th>Inside</th></tr></thead>
+            <thead><tr><th>Ref</th><th>Guest</th><th>Pass</th><th>People</th><th>Total</th><th>Status</th><th>In / Left</th></tr></thead>
             <tbody>
               {tickets.length ? tickets.map((t) => (
                 <tr key={t.id}>
-                  <td><Link href={`/ticket/${t.id}`}>{t.id.slice(0, 6).toUpperCase()}</Link></td>
+                  <td><Link href={`/ticket/${t.id}`} target="_blank">{t.ref}</Link></td>
                   <td>{t.name}<br /><small className="muted">{t.phone} · {t.email}</small></td>
                   <td>{PASSES[t.pass].name}{t.extra_chairs ? ` +${t.extra_chairs} chair` : ""}</td>
                   <td>{t.people}</td>
                   <td>{jmd(t.total)}<br /><small className="muted">{t.lynk_ref ?? ""}</small></td>
                   <td><span className={`pill ${t.status}`}>{t.status}</span></td>
-                  <td>{t.inside}/{t.people}</td>
+                  <td>{t.admitted_total}/{t.people} in · {t.left_total} left</td>
                 </tr>
               )) : <tr><td colSpan={7} className="none">No tickets for this day yet.</td></tr>}
             </tbody>
@@ -86,7 +95,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
             <thead><tr><th>Time</th><th>What</th><th>Guest</th><th>Detail</th></tr></thead>
             <tbody>
               {events.length ? events.map((e, i) => (
-                <tr key={i}><td>{time(e.at)}</td><td>{({ order: "Order started", paid: "Paid (Lynk)", declined: "Payment declined", in: "Entered", out: "Left", redeem: "Inclusion given" } as Record<string, string>)[e.kind] ?? e.kind}</td><td>{e.name}</td><td>{e.detail}</td></tr>
+                <tr key={i}><td>{time(e.at)}</td><td>{({ order: "Order started", paid: "Paid (Lynk)", declined: "Payment declined", in: "Entered", out: "Left (spot reopened)", redeem: "Inclusion given" } as Record<string, string>)[e.kind] ?? e.kind}</td><td>{e.name}</td><td>{e.detail}</td></tr>
               )) : <tr><td colSpan={4} className="none">Nothing yet.</td></tr>}
             </tbody>
           </table>

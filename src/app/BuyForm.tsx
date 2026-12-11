@@ -1,87 +1,137 @@
 "use client";
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { createOrder } from "@/lib/actions";
 import { PASSES, quote, jmd, type PassKey } from "@/lib/passes";
 
+type Live = { spotsLeft: number; closed: boolean; capacity: number };
+const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+
 export default function BuyForm({ today }: { today: string }) {
   const [state, action, pending] = useActionState(createOrder, {} as { error?: string });
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [pass, setPass] = useState<PassKey>("day");
   const [adults, setAdults] = useState(1);
   const [children, setChildren] = useState(0);
   const [extraChairs, setExtra] = useState(0);
+  const [date, setDate] = useState(today);
+  const [live, setLive] = useState<Live | null>(null);
   const q = quote({ pass, adults, children, extraChairs });
-  const pick = (p: PassKey) => {
+
+  useEffect(() => {
+    let on = true;
+    const tick = () => fetch(`/api/live?date=${date}`, { cache: "no-store" }).then((r) => r.json()).then((j) => on && setLive(j)).catch(() => {});
+    tick();
+    const t = setInterval(tick, 5000);
+    return () => { on = false; clearInterval(t); };
+  }, [date]);
+  useEffect(() => { if (state?.error) setStep(3); }, [state]);
+
+  const choose = (p: PassKey) => {
     setPass(p);
-    if (p === "family") { setAdults(2); setChildren(1); } else { setAdults(1); setChildren(0); }
+    if (p === "family") { setAdults(4); setChildren(0); } else { setAdults(1); setChildren(0); }
+    setExtra(0);
+    setStep(2);
   };
-  const num = (v: string) => Math.max(0, Math.min(20, Number(v) || 0));
+  const people = q?.people ?? 0;
+  const noRoom = !!live && (live.closed || live.spotsLeft < people);
 
   return (
     <form action={action}>
-      <h2>1 · Choose your pass</h2>
-      <div className="grid">
-        {(Object.keys(PASSES) as PassKey[]).map((k) => (
-          <label key={k} className="card pass">
-            <input type="radio" name="pass" value={k} checked={pass === k} onChange={() => pick(k)} />
-            <h3>{PASSES[k].name}</h3>
-            <div className="price">{PASSES[k].price}</div>
-            <p className="muted" style={{ margin: ".4rem 0" }}>{PASSES[k].blurb}</p>
-            {PASSES[k].includes.length ? (
-              <ul className="inc">{PASSES[k].includes.map((i) => <li key={i}>{i}</li>)}</ul>
-            ) : (
-              <div className="none">Entry only — QR has no inclusions</div>
-            )}
-          </label>
-        ))}
+      <div className="wiz-steps">
+        <span className={step === 1 ? "on" : ""}>1 · Pick your pass</span>
+        <span className={step === 2 ? "on" : ""}>2 · How many</span>
+        <span className={step === 3 ? "on" : ""}>3 · Your details</span>
       </div>
+      <input type="hidden" name="pass" value={pass} />
+      <input type="hidden" name="adults" value={adults} />
+      <input type="hidden" name="children" value={children} />
+      <input type="hidden" name="extraChairs" value={extraChairs} />
+      <input type="hidden" name="date" value={date} />
 
-      <div className="card">
-        <h2>2 · Who's coming?</h2>
-        <div className="row">
-          <div>
-            <label className="f" htmlFor="date">Date</label>
-            <input id="date" type="date" name="date" min={today} defaultValue={today} required />
-          </div>
-          <div>
-            <label className="f" htmlFor="adults">{pass === "day" ? "People" : "Adults"}</label>
-            <input id="adults" type="number" name="adults" min={pass === "day" ? 1 : 1} max={pass === "family" ? 4 : 20} value={adults} onChange={(e) => setAdults(num(e.target.value))} />
-          </div>
-          {pass !== "day" && (
-            <div>
-              <label className="f" htmlFor="children">Children</label>
-              <input id="children" type="number" name="children" min={0} max={pass === "family" ? 3 : 20} value={children} onChange={(e) => setChildren(num(e.target.value))} />
+      {step === 1 && (
+        <div className="grid">
+          {(Object.keys(PASSES) as PassKey[]).map((k) => (
+            <div key={k} className="card" style={{ display: "flex", flexDirection: "column" }}>
+              <h3>{PASSES[k].name}</h3>
+              <div className="price">{PASSES[k].price}</div>
+              <p className="muted" style={{ margin: ".4rem 0" }}>{PASSES[k].blurb}</p>
+              <div style={{ flex: 1 }}>
+                <b style={{ fontSize: ".85rem" }}>What you get</b>
+                {PASSES[k].includes.length ? (
+                  <ul className="inc">{["Beach entry", ...PASSES[k].includes].map((i) => <li key={i}>{i}</li>)}</ul>
+                ) : (
+                  <ul className="inc"><li>Beach entry</li></ul>
+                )}
+              </div>
+              <button type="button" className="btn sea block" style={{ marginTop: ".8rem" }} onClick={() => choose(k)}>Choose {PASSES[k].name}</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className="card" style={{ maxWidth: 560, margin: "0 auto" }}>
+          <h2>{PASSES[pass].name}</h2>
+          <div className="muted">{PASSES[pass].price}</div>
+          <label className="f" htmlFor="date">Which day?</label>
+          <input id="date" type="date" min={today} value={date} onChange={(e) => setDate(e.target.value || today)} />
+
+          {pass === "entry" && (
+            <div className="row">
+              <div><label className="f" htmlFor="ad">Adults (J$2,500)</label>
+                <select id="ad" value={adults} onChange={(e) => setAdults(Number(e.target.value))}>{range(1, 10).map((n) => <option key={n} value={n}>{n}</option>)}</select></div>
+              <div><label className="f" htmlFor="ch">Children (J$1,500)</label>
+                <select id="ch" value={children} onChange={(e) => setChildren(Number(e.target.value))}>{range(0, 10).map((n) => <option key={n} value={n}>{n}</option>)}</select></div>
             </div>
           )}
-          {pass === "day" && <input type="hidden" name="children" value={0} />}
-          <div>
-            <label className="f" htmlFor="extra">Extra chairs (J$600 each)</label>
-            <input id="extra" type="number" name="extraChairs" min={0} max={10} value={extraChairs} onChange={(e) => setExtra(num(e.target.value))} />
+          {pass === "day" && (
+            <><label className="f" htmlFor="pp">How many Beach Day Passes?</label>
+              <select id="pp" value={adults} onChange={(e) => setAdults(Number(e.target.value))}>{range(1, 10).map((n) => <option key={n} value={n}>{n} {n === 1 ? "person" : "people"} — {jmd(n * 7500)}</option>)}</select></>
+          )}
+          {pass === "family" && (
+            <><label className="f" htmlFor="fp">How many in your group?</label>
+              <select id="fp" value={adults} onChange={(e) => setAdults(Number(e.target.value))}><option value={3}>3 people</option><option value={4}>4 people</option></select>
+              <p className="muted" style={{ fontSize: ".85rem" }}>Family pass covers 3 or 4 people with 2 beach chairs.</p></>
+          )}
+          <label className="f" htmlFor="xc">Extra chairs (J$600 each)</label>
+          <select id="xc" value={extraChairs} onChange={(e) => setExtra(Number(e.target.value))}>{range(0, 6).map((n) => <option key={n} value={n}>{n}</option>)}</select>
+
+          {live && (
+            <p style={{ fontWeight: 700, color: noRoom ? "var(--coral)" : "var(--green)" }}>
+              {live.closed ? "Bookings for today closed at 4 PM. Please pick another day." : live.spotsLeft === 0 ? "Fully booked for this day. Spots open up when guests leave. Check back soon." : `${live.spotsLeft} spots left for this day`}
+            </p>
+          )}
+          {q && <div className="total">{jmd(q.total)}</div>}
+          <div className="big" style={{ marginTop: ".8rem" }}>
+            <button type="button" className="btn ghost" onClick={() => setStep(1)}>Back</button>
+            <button type="button" className="btn sea" disabled={!q || noRoom} onClick={() => setStep(3)}>Continue</button>
           </div>
         </div>
-        {pass === "family" && <p className="muted">Family pass is for 3 or 4 people and comes with 2 chairs.</p>}
-        {pass === "entry" && <p className="muted">Adult J$2,500 · Child J$1,500. At least one adult per booking.</p>}
+      )}
 
-        <div className="row">
-          <div><label className="f" htmlFor="name">Full name</label><input id="name" type="text" name="name" required autoComplete="name" /></div>
-          <div><label className="f" htmlFor="phone">Phone</label><input id="phone" type="tel" name="phone" required autoComplete="tel" placeholder="876…" /></div>
-          <div><label className="f" htmlFor="email">Email</label><input id="email" type="email" name="email" required autoComplete="email" /></div>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>3 · Total</h2>
-        {q ? (
-          <>
+      {step === 3 && q && (
+        <div className="card" style={{ maxWidth: 560, margin: "0 auto" }}>
+          <h2>Almost beach time 🌴</h2>
+          <p className="muted" style={{ marginTop: 0 }}>Just a few details so we can send your pass.</p>
+          <div className="notice">
             {q.lines.map((l) => <div key={l}>{l}</div>)}
-            <div className="total" style={{ margin: ".5rem 0" }}>{jmd(q.total)}</div>
-          </>
-        ) : (
-          <div className="err">{pass === "family" ? "The family pass is for 3 or 4 people (at least 1 adult)." : "Add at least one adult."}</div>
-        )}
-        {state?.error && <div className="err" role="alert">{state.error}</div>}
-        <button className="btn sea block" disabled={!q || pending}>{pending ? "Starting Lynk…" : `Pay ${q ? jmd(q.total) : ""} with Lynk`}</button>
-        <p className="muted" style={{ fontSize: ".85rem" }}>Food, drinks and anything not listed on your pass are paid for on the day.</p>
-      </div>
+            <div>Date: <b>{date}</b></div>
+            <div className="total">{jmd(q.total)}</div>
+          </div>
+          <label className="f" htmlFor="name">Full name</label><input id="name" type="text" name="name" required autoComplete="name" />
+          <label className="f" htmlFor="phone">Phone</label><input id="phone" type="tel" name="phone" required autoComplete="tel" placeholder="876…" />
+          <label className="f" htmlFor="email">Email</label><input id="email" type="email" name="email" required autoComplete="email" />
+          <div className="notice" style={{ marginTop: "1rem" }}>
+            <b>How entry works:</b> after paying you&apos;ll get a QR code and a short entry code. Show the QR (or tell us the code) at the entrance. The same code is used to collect anything included in your pass.
+            <br />No outside food or drinks. Entry closes at 4 PM and the beach closes at 5 PM.
+          </div>
+          {state?.error && <div className="err" role="alert">{state.error}</div>}
+          <div className="big">
+            <button type="button" className="btn ghost" onClick={() => setStep(2)}>Back</button>
+            <button className="btn sea" disabled={pending}>{pending ? "Opening Lynk…" : `Pay ${jmd(q.total)} with Lynk`}</button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

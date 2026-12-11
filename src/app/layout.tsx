@@ -18,8 +18,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Link href="/" className="brand">Sunny Beach Inn<small>Cutlass Bay · Ocho Rios</small></Link>
           <nav style={{ display: "flex", gap: "1rem", fontSize: ".9rem" }}>
             <Link href="/">Buy a pass</Link>
-            <Link href="/staff">Staff</Link>
-            <Link href="/admin">Admin</Link>
+            <a href="/staff" target="sbi-staff">Staff</a>
+            <a href="/kitchen" target="sbi-kitchen">Kitchen</a>
+            <a href="/admin" target="sbi-admin">Admin</a>
           </nav>
         </header>
         {children}
