@@ -23,6 +23,7 @@ Staff, kitchen and admin screens (`/staff`, `/kitchen`, `/admin`) are unchanged.
 | `DATABASE_URL` | Postgres. Tables are created/migrated automatically. |
 | `CLOUDBEDS_API_KEY` | Cloudbeds API key (read access to reservations; the app only sends GET requests). Optional `CLOUDBEDS_PROPERTY_ID` (default 240736962195648). |
 | `CLOUDBEDS_WEBHOOK_SECRET` | Shared secret Cloudbeds sends in the `X-SBI-Webhook` header. Unset = webhook endpoint answers 503. |
+| `OPS_PASSWORD` | Staff password for /staff, /admin, /kitchen and /api/live (browser login prompt, any username). Unset = those pages are locked. |
 | `RESEND_API_KEY`, `RESEND_FROM` | Receipt + QR emails (off unless both are set). Optional `RESEND_REPLY_TO`. |
 | `PUBLIC_BASE_URL` | e.g. `https://passes.thesunnybeachinn.com` — used for the pass link in emails. |
 | `CRON_SECRET` | Protects the daily backstop sync `/api/cron/cloudbeds` (Vercel sends `Authorization: Bearer …`). |

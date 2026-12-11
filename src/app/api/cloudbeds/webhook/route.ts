@@ -7,11 +7,17 @@ export const dynamic = "force-dynamic";
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "cache-control": "no-store" } });
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-/** Constant-time check of the X-SBI-Webhook header against CLOUDBEDS_WEBHOOK_SECRET (hashed first, so lengths always match). */
+/**
+ * Constant-time check against CLOUDBEDS_WEBHOOK_SECRET (hashed first, so lengths always match). The secret comes
+ * in the X-SBI-Webhook header (registered as Cloudbeds' auth header) or, as a fallback in case Cloudbeds does not
+ * send that header, in the ?token= query string of the registered URL (scripts/cloudbeds-webhooks.mjs --token-in-url).
+ * Never logged.
+ */
 function authorized(req: Request, secret: string): boolean {
-  const got = req.headers.get("x-sbi-webhook");
-  if (!got) return false;
-  return timingSafeEqual(digest(got.trim()), digest(secret));
+  const header = req.headers.get("x-sbi-webhook")?.trim() ?? "";
+  const token = new URL(req.url).searchParams.get("token")?.trim() ?? "";
+  const ok = (v: string) => !!v && timingSafeEqual(digest(v), digest(secret));
+  return ok(header) || ok(token);
 }
 
 /** JSON or form-encoded body → flat record. Anything unreadable → {}. */

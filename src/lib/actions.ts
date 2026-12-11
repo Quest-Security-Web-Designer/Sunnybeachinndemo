@@ -1,4 +1,6 @@
 "use server";
+import { headers } from "next/headers";
+import { opsAuthorized } from "./opsauth";
 import { randomBytes } from "crypto";
 import { notFound, redirect } from "next/navigation";
 import { stripeEnabled } from "./stripe";
@@ -6,7 +8,7 @@ import { confirmPayment } from "./payments";
 import { emailEnabled, scheduleTicketEmail, sendTicketEmail } from "./email";
 import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
 import type { PoolClient } from "pg";
-import { todayJM, ITEMS, PASSES, booking, MAX_PEOPLE, type PassKey } from "./passes";
+import { todayJM, ITEMS, PASSES, booking, type PassKey } from "./passes";
 import { closedForToday, getCapacity, taken, onBeach, phaseFor, cbSettings, cbBooked, unitsFit, testMode } from "./capacity";
 import { addDays, engineChoice, engineUrl } from "./booking";
 import { ensureCloudbedsFresh, syncCloudbedsNow, recheckReservation } from "./cloudbeds";
@@ -38,8 +40,9 @@ const BOOK_DAYS = 42;
 export async function createOrder(_: unknown, fd: FormData): Promise<BookingState> {
   const pass = str(fd.get("pass")) as PassKey;
   if (!(pass in PASSES)) return { error: "Please choose a pass." };
-  const b = booking(pass, int(fd.get("people")));
-  if (!b) return { error: pass === "family" ? "The family pass is for 3 or 4 people." : `Choose between 1 and ${MAX_PEOPLE} people.` };
+  // One checkout = one pass: one person, or one family (counted as 4 for capacity).
+  const b = booking(pass, pass === "family" ? 4 : 1);
+  if (!b) return { error: "Please choose a pass." };
   const date = str(fd.get("date"), 10);
   const today = todayJM();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date >= addDays(today, BOOK_DAYS)) return { error: "Please pick a date in the next six weeks." };
@@ -162,6 +165,7 @@ async function view(id: string, message?: string, tone?: ScanView["tone"]): Prom
 }
 
 export async function scan(raw: string): Promise<ScanView> {
+  await requireOps();
   if (!raw.trim()) return BAD("Enter or scan a code first.");
   const id = await resolve(raw);
   if (!id) return BAD("CODE NOT FOUND — check the code and try again. Do not admit.");
@@ -173,6 +177,7 @@ export async function scan(raw: string): Promise<ScanView> {
 }
 
 export async function gateMove(rawId: string, dir: "in" | "out", n: number): Promise<ScanView> {
+  await requireOps();
   const id = await resolve(rawId);
   if (!id) return BAD("CODE NOT FOUND.");
   if (!Number.isInteger(n) || n < 1 || n > 50) return view(id, "Pick how many people.", "red");
@@ -245,6 +250,7 @@ export async function leaveByCode(_: unknown, fd: FormData): Promise<{ ok?: bool
 
 /** Security counts people walking out without scanning. Keeps the headcount accurate. */
 export async function quickExit(n: number): Promise<{ ok: boolean; msg: string }> {
+  await requireOps();
   const today = todayJM();
   if (!Number.isInteger(n) || n < 1 || n > 20) return { ok: false, msg: "Pick how many left." };
   return tx(async (c) => {
@@ -259,6 +265,7 @@ export async function quickExit(n: number): Promise<{ ok: boolean; msg: string }
 
 /** 5 PM: everyone still counted on the beach is marked as left. */
 export async function clearBeach(fd?: FormData): Promise<{ ok: boolean; msg: string }> {
+  await requireOps();
   const today = todayJM();
   const who = fd ? "Mrs Dibbs" : STAFF;
   const res = await tx(async (c) => {
@@ -273,13 +280,15 @@ export async function clearBeach(fd?: FormData): Promise<{ ok: boolean; msg: str
   if (fd) revalidatePath("/admin");
   return res;
 }
-export async function clearBeachAdmin(fd: FormData) { await clearBeach(fd); }
+export async function clearBeachAdmin(fd: FormData) {
+  await requireOps(); await clearBeach(fd); }
 
 /**
  * Local testing only (ALLOW_SIMULATOR=1): pretend it's a given time today, to show the 4 PM / 5 PM rules.
  * Empty = real time. On the live site this does nothing (and the clock ignores any stored demo time).
  */
 export async function setDemoTime(fd: FormData) {
+  await requireOps();
   if (!testMode()) { await q(`DELETE FROM flow_setting WHERE key='demo_time'`); revalidatePath("/admin"); return; }
   const v = str(fd.get("demo_time"), 5);
   if (/^\d{2}:\d{2}$/.test(v)) {
@@ -291,6 +300,7 @@ export async function setDemoTime(fd: FormData) {
 }
 
 export async function redeem(rawId: string, item: string, station: "kitchen" | "staff" = "staff"): Promise<ScanView> {
+  await requireOps();
   const id = await resolve(rawId);
   if (!id) return BAD("CODE NOT FOUND.");
   const who = station === "kitchen" ? KITCHEN : STAFF;
@@ -309,6 +319,7 @@ export async function redeem(rawId: string, item: string, station: "kitchen" | "
 }
 
 export async function setCapacity(fd: FormData) {
+  await requireOps();
   const n = Number(fd.get("capacity"));
   if (Number.isInteger(n) && n >= 1 && n <= 1000) {
     await q(`INSERT INTO flow_setting (key, value) VALUES ('capacity', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [String(n)]);
@@ -319,6 +330,7 @@ export async function setCapacity(fd: FormData) {
 
 /** "I've paid" / admin "Check payment": one Stripe lookup for a pending ticket. */
 export async function checkPayment(fd: FormData) {
+  await requireOps();
   const id = str(fd.get("id"), 40);
   const back = str(fd.get("back"), 20);
   const st = await confirmPayment(id);
@@ -332,6 +344,7 @@ export async function checkPayment(fd: FormData) {
  * NOTE: like every admin action in this demo, there is no sign-in yet; add the admin check here when it exists.
  */
 export async function resendEmail(fd: FormData) {
+  await requireOps();
   const id = str(fd.get("id"), 40);
   if (emailEnabled()) {
     // One atomic step, so two clicks can't both clear the mark (and an in-flight send isn't cleared).
@@ -352,12 +365,14 @@ export async function resendEmail(fd: FormData) {
 
 /** Admin "Sync Cloudbeds now" (at most once a minute). Result/errors are shown from the stored status. */
 export async function syncCloudbedsAdmin() {
+  await requireOps();
   await syncCloudbedsNow();
   revalidatePath("/admin");
 }
 
 /** Admin: Cloudbeds Day Pass units (total and Family) used for the hold-back, and the on/off switch. */
 export async function setCloudbeds(fd: FormData) {
+  await requireOps();
   const units = Number(fd.get("cb_units"));
   const fam = Number(fd.get("cb_family_units"));
   const on = fd.get("cb_enabled") === "1" ? "1" : "0";
@@ -371,4 +386,9 @@ export async function setCloudbeds(fd: FormData) {
     await q(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES (NULL, 'setting', $1)`, [`Cloudbeds ${on === "1" ? "on" : "off"} · ${units} Day Pass units, ${fam} Family, ${per} per other unit · Mrs Dibbs`]);
   }
   revalidatePath("/admin");
+}
+
+/** Staff/admin actions need the staff password (same Basic auth as the /staff and /admin pages). */
+async function requireOps() {
+  if (!opsAuthorized((await headers()).get("authorization"))) throw new Error("Staff only.");
 }

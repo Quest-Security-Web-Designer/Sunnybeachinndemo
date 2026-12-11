@@ -1,15 +1,16 @@
 "use client";
 import { useActionState, useEffect, useState } from "react";
 import { createOrder, type BookingState } from "@/lib/actions";
-import { PASSES, booking, usd, jmdFmt, ENTRY, DAY_PASS, FAMILY_PASS, MAX_PEOPLE, type PassKey } from "@/lib/passes";
+import { PASSES, booking, usd, jmdFmt, ENTRY, DAY_PASS, FAMILY_PASS, type PassKey } from "@/lib/passes";
 
 type Day = { date: string; available: boolean; closed?: true };
 const FULL_MSG = "Sorry, this date is fully booked. Please pick another day.";
 const CLOSED_MSG = "Bookings for today have closed (entry ends at 4 PM). Please pick another day.";
-const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const ORDER: PassKey[] = ["entry", "day", "family"];
 const UNIT: Record<PassKey, number> = { entry: ENTRY, day: DAY_PASS, family: FAMILY_PASS };
 const PER: Record<PassKey, string> = { entry: "per person, children too", day: "per person", family: "per family of 3–4" };
+// One checkout = one pass: one person, or one whole family (counted as 4).
+const PEOPLE: Record<PassKey, number> = { entry: 1, day: 1, family: 4 };
 
 const dayDate = (d: string) => new Date(d + "T12:00:00Z");
 const longDate = (d: string) => dayDate(d).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
@@ -18,12 +19,12 @@ export default function BuyForm({ today }: { today: string }) {
   const [state, action, pending] = useActionState(createOrder, {} as BookingState);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [pass, setPass] = useState<PassKey>("day");
-  const [people, setPeople] = useState(1);
   const [date, setDate] = useState(today);
   const [days, setDays] = useState<Day[] | null>(null);
   const [fullDate, setFullDate] = useState<string | null>(null); // a day the server said is full
   const [closedDate, setClosedDate] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  const people = PEOPLE[pass];
   const b = booking(pass, people);
 
   const loadDays = (n: number) => fetch(`/api/availability?people=${n}&pass=${pass}`, { cache: "no-store" }).then((r) => r.json()).then((j) => setDays(j.days)).catch(() => {});
@@ -53,7 +54,6 @@ export default function BuyForm({ today }: { today: string }) {
 
   const choose = (p: PassKey) => {
     setPass(p);
-    setPeople(p === "family" ? 4 : people > MAX_PEOPLE ? 1 : people);
     setStep(2);
   };
   const pick = (d: string) => { setTouched(true); setDate(d); };
@@ -67,7 +67,7 @@ export default function BuyForm({ today }: { today: string }) {
     <div className="p-book">
       <ol className="p-steps" aria-label="Booking steps">
         <li className={step === 1 ? "on" : "done"}><b>1</b>Choose a pass</li>
-        <li className={step === 2 ? "on" : step === 3 ? "done" : ""}><b>2</b>Day &amp; people</li>
+        <li className={step === 2 ? "on" : step === 3 ? "done" : ""}><b>2</b>Choose a day</li>
         <li className={step === 3 ? "on" : ""}><b>3</b>Pay securely</li>
       </ol>
 
@@ -94,26 +94,9 @@ export default function BuyForm({ today }: { today: string }) {
           <h2 style={{ marginBottom: ".2em" }}>{PASSES[pass].name}</h2>
           <p className="muted" style={{ margin: 0 }}>{PASSES[pass].price}</p>
 
-          {pass === "family" ? (
-            <>
-              <label className="p-field" htmlFor="pp">How many in your family group?</label>
-              <select id="pp" value={people} onChange={(e) => setPeople(Number(e.target.value))}>
-                <option value={3}>3 people</option><option value={4}>4 people</option>
-              </select>
-              <p className="muted small" style={{ margin: "8px 0 0" }}>One family pass covers 3 or 4 people, with 2 loungers.</p>
-            </>
-          ) : (
-            <>
-              <label className="p-field" htmlFor="pp">How many people{pass === "entry" ? " (children included)" : ""}?</label>
-              <select id="pp" value={people} onChange={(e) => setPeople(Number(e.target.value))}>
-                {range(1, MAX_PEOPLE).map((n) => {
-                  const x = booking(pass, n)!;
-                  return <option key={n} value={n}>{n} {n === 1 ? "person" : "people"} — {usd(x.total)} ({jmdFmt(x.jmd)})</option>;
-                })}
-              </select>
-              {pass === "entry" && <p className="muted small" style={{ margin: "8px 0 0" }}>Children pay the same as adults, so count everyone.</p>}
-            </>
-          )}
+          <p className="muted small" style={{ margin: "8px 0 0" }}>{pass === "family"
+            ? "One family pass covers your whole group of 3 or 4, with 2 loungers."
+            : "This pass is for one person. Booking for more people? Each person books their own pass: just come back and book the next one after paying."}</p>
 
           <div className="p-field" id="date-label">Which day?</div>
           <DatePicker days={days} value={date} onPick={pick} />
@@ -137,26 +120,24 @@ export default function BuyForm({ today }: { today: string }) {
             <p className="lead" style={{ marginBottom: 20 }}>Your day is available. Finish your booking on the hotel&apos;s secure booking page.</p>
             <dl className="p-sum">
               <dt>Pass</dt><dd>{PASSES[h.pass].name}</dd>
-              <dt>People</dt><dd>{h.people}</dd>
+              <dt>For</dt><dd>{h.pass === "family" ? "One family (3–4 people)" : "One person"}</dd>
               <dt>Date</dt><dd>{longDate(h.date)}</dd>
               <dt>Total</dt><dd>{usd(h.total)} <span className="muted" style={{ fontWeight: 500 }}>({jmdFmt(h.jmd)})</span></dd>
             </dl>
 
             <h3 style={{ marginTop: 28, fontSize: "1.5rem" }}>What to pick on the booking page</h3>
             <ol className="p-how">
-              <li>Tap <b>Continue to secure payment</b>. The booking page opens with {longDate(h.date)} already selected.</li>
-              <li>Under <b>Day Pass</b>, choose <span className="p-pick">{h.pkg}</span> and set the quantity to <span className="p-pick">{h.qty}</span>.
-                {h.pass === "family" && <> One Family Escape covers your whole group of {h.people}.</>}
-                {h.pass !== "family" && h.qty > 1 && <> That&apos;s one for each person.</>}</li>
+              <li>Tap <b>Continue to secure payment</b>. On the booking page, check that the check-in date is <span className="p-pick">{longDate(h.date)}</span> (change it if not).</li>
+              <li>Under <b>Day Pass</b>, choose <span className="p-pick">{h.pkg}</span> (just one).
+                {h.pass === "family" && <> One Family Escape covers your whole family.</>}</li>
               <li>Enter your name, email and phone, and pay.</li>
             </ol>
             <p className="muted small" style={{ marginTop: 16 }}>The booking page shows a check-out date of the next day. That&apos;s normal: your pass is for {longDate(h.date)} only.</p>
 
             <a className="p-btn p-btn-sun p-btn-block p-btn-big" href={h.url} style={{ marginTop: 20 }}>Continue to secure payment</a>
             <div className="p-note">
-              <p>Payment is taken securely by Sunny Beach Inn&apos;s booking system (Cloudbeds). {h.pass !== "family" && h.qty > 1
-                ? <>After payment you&apos;ll get one QR pass per person by email ({h.qty} emails, each with its own code). Everyone shows their own pass at the entrance.</>
-                : <>Your QR pass is emailed to you after payment.</>}</p>
+              <p>Payment is taken securely by Sunny Beach Inn&apos;s booking system (Cloudbeds). Your QR pass is emailed to you after payment.</p>
+              {h.pass !== "family" && <p>Booking for more people? After paying, come back to this page and book the next pass. Each person gets their own QR.</p>}
             </div>
             <div className="p-actions" style={{ marginTop: 18 }}>
               <button type="button" className="p-link" onClick={() => setStep(2)}>Change something</button>

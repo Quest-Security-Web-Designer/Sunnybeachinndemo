@@ -14,10 +14,11 @@ export const addDays = (d: string, n: number) => new Date(new Date(d + "T12:00:0
 /**
  * Booking-engine link with the visit date preselected. A Day Pass is a one-night stay in Cloudbeds terms,
  * so check-out is the next day. adults=1: each Day Pass unit takes one guest, and the guest picks the
- * quantity on the Cloudbeds page. room_type narrows the list to the Day Pass.
+ * quantity on the Cloudbeds page. These params were checked on the live booking page (dates and
+ * guests carried over). room_type is not sent: it was never verified and could hide the Day Pass.
  */
 export function engineUrl(date: string): string {
-  const p = new URLSearchParams({ checkin: date, checkout: addDays(date, 1), adults: "1", kids: "0", currency: "usd", room_type: DAY_PASS_ROOM_TYPE });
+  const p = new URLSearchParams({ checkin: date, checkout: addDays(date, 1), adults: "1", kids: "0", currency: "usd" });
   return `${ENGINE_BASE}?${p.toString()}`;
 }
 
