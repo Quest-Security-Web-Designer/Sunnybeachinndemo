@@ -1,42 +1,52 @@
-# Sunny Beach Inn — beach pass flow (concept demo)
+# Sunny Beach Inn — beach passes
 
-The whole flow in one small app: **buy → pay with Lynk → QR → gate → hand out inclusions → admin**.
+Guests book beach passes on **passes.thesunnybeachinn.com** and pay on the hotel's **Cloudbeds booking engine** (the same one used for rooms). Staff scan the QR at the gate and hand out what's included. Our app never charges a card.
 
-| Pass | Price | On the QR |
-|---|---|---|
-| Beach Entry (adult) | J$2,500 | nothing (entry only) |
-| Beach Entry (child) | J$1,500 | nothing (entry only) |
-| Beach Day Pass | J$7,500 per person | lounger, umbrella, small plate, drink (each) |
-| Beach Family | J$9,000 for 3–4 people | 2 loungers |
+| Pass (ours) | Cloudbeds package (room type "Day Pass") | Price | On the QR |
+|---|---|---|---|
+| Beach Entry | Beach Escape × 1 per person | US$16 (J$2,500) per person, children too | entry only |
+| Beach Day Pass | Sunny Experience × 1 per person | US$48 (J$7,500) per person | lounger, umbrella, small plate, drink (each) |
+| Beach Family | Family Escape × 1 for the group | US$58 (J$9,000) for 3–4 people | 2 loungers |
 
-Anything else the guest wants is paid on the day. No credits.
+## How a booking works
+1. `/` — the guest picks a pass, the number of people (Entry / Day Pass 1–17, Family 3–4) and a day (next 6 weeks). Days are greyed out when they can't take the group (people already counted for that day + this group > capacity, default 200) and today is greyed out after 4 PM Jamaica time. Guests never see capacity numbers.
+2. **Continue** re-checks the 4 PM cut-off and capacity on the server, then shows the "Almost done" panel: a summary, exactly what to choose on the Cloudbeds page ("Day Pass → Sunny Experience, quantity 3"), and **Continue to secure payment**, which opens the booking engine (same tab) with the date preselected. Nothing is saved on our side at this point.
+3. The guest books and pays on Cloudbeds. A Cloudbeds webhook (and the background sync) imports the reservation: one ticket per Day Pass unit (a Family Escape unit is one ticket for 4).
+4. **Paid gate**: a ticket is `paid` only when `getReservation` shows status `confirmed`/`checked_in`, balance 0 and `balanceDetailed.paid >= grandTotal > 0`. Until then it is `pending`: it holds its spot, gets no email, and the gate refuses it. Later syncs/webhooks re-check; when it becomes paid the guest is emailed the receipt + QR once.
+5. Cancelled / no-show reservations (or removed rooms) release their tickets, unless the guest was already admitted (then Admin gets an alert).
 
-## Demo script
-1. `/` — choose a pass, people, date → **Pay with Lynk** (simulated: Approve / Decline).
-2. Approve → ticket page with the QR and what's on it.
-3. `/staff` (signed in as Security Guard 1, no password) → scan/paste the QR → **Check in** (can't admit more than the ticket covers, can't pass 200 on site, wrong day / unpaid refused) and **Record leaving** (security logs exits for capacity).
-4. Same screen → scan the same QR → **Give lounger / umbrella / small plate / drink** — each can only be given as many times as was paid for; guest must be checked in.
-5. `/admin` (signed in as Mrs Dibbs, no password) → sales, people on the beach vs 200, arrivals, inclusions used/owed, every ticket and an activity log.
+Staff, kitchen and admin screens (`/staff`, `/kitchen`, `/admin`) are unchanged. `/pay/[id]` (the old payment simulator) returns 404 unless `ALLOW_SIMULATOR=1` (local testing only).
 
-Logins are switched off for the demo: Staff opens as Security Guard 1, Admin as Mrs Dibbs.
+## Environment
+| Variable | What it does |
+|---|---|
+| `DATABASE_URL` | Postgres. Tables are created/migrated automatically. |
+| `CLOUDBEDS_API_KEY` | Cloudbeds API key (read access to reservations; the app only sends GET requests). Optional `CLOUDBEDS_PROPERTY_ID` (default 240736962195648). |
+| `CLOUDBEDS_WEBHOOK_SECRET` | Shared secret Cloudbeds sends in the `X-SBI-Webhook` header. Unset = webhook endpoint answers 503. |
+| `RESEND_API_KEY`, `RESEND_FROM` | Receipt + QR emails (off unless both are set). Optional `RESEND_REPLY_TO`. |
+| `PUBLIC_BASE_URL` | e.g. `https://passes.thesunnybeachinn.com` — used for the pass link in emails. |
+| `CRON_SECRET` | Protects the daily backstop sync `/api/cron/cloudbeds` (Vercel sends `Authorization: Bearer …`). |
+| `CANONICAL_HOST` | Optional: redirect page visits on `*.vercel.app` to this host. |
 
-## Not yet real
-- **Lynk**: the payment page is a stand-in until the Lynk merchant account is approved (needs business TRN + company docs).
-- **Cloudbeds**: room bookings stay in Cloudbeds. Cloudbeds **Day Pass** bookings are imported (read-only) as tickets so the gate can admit them and the 200/day cap covers both sites — see below.
+## Cloudbeds webhooks
+Endpoint: `POST /api/cloudbeds/webhook` (header `X-SBI-Webhook: <CLOUDBEDS_WEBHOOK_SECRET>`, JSON or form body with `reservationID` and `propertyID`). It answers 200 at once and re-imports that reservation in the background (1–2 read-only Cloudbeds calls). Other properties are ignored. Safe to receive twice.
+
+Register / inspect with the script (keys come from the environment and are never printed):
+
+```sh
+export CLOUDBEDS_API_KEY=… CLOUDBEDS_WEBHOOK_SECRET=…
+node scripts/cloudbeds-webhooks.mjs list
+node scripts/cloudbeds-webhooks.mjs register https://passes.thesunnybeachinn.com/api/cloudbeds/webhook
+node scripts/cloudbeds-webhooks.mjs delete   https://passes.thesunnybeachinn.com/api/cloudbeds/webhook
+```
+`register` subscribes `reservation/created` and `reservation/status_changed` (replacing older subscriptions for the same URL).
+
+## Background sync (backstop)
+Besides webhooks, the import runs by itself at most every 10 minutes when the booking form, Staff or Admin is used (never holds a page up more than ~4 s), Admin has "Sync Cloudbeds now", and `vercel.json` runs `/api/cron/cloudbeds` daily (full re-check of the next 60 days).
 
 ## Going live on passes.thesunnybeachinn.com
-- **DNS (GoDaddy)**: add a CNAME record, name `passes` → `9b131aaa00de8c09.vercel-dns-017.com` (the domain is already attached in Vercel).
-- **`PUBLIC_BASE_URL`** = `https://passes.thesunnybeachinn.com` — used for links that leave the app (Stripe return URLs, the pass link in receipt emails). If unset, Stripe uses the request host; emails use `CANONICAL_HOST` or Vercel's production domain, never the request host.
-- **`CANONICAL_HOST`** = `passes.thesunnybeachinn.com` — optional; when set, page visits on a `*.vercel.app` address get a 308 redirect to this host (API calls, server actions and static files are never redirected). Set it only once DNS is live.
-- New QR codes: `share/exit-sign-checkout-qr-passes.png` (→ `/leave`) and `share/scan-me-passes.png` (→ home page). The old `share/exit-sign-checkout-qr.png` still points at `sunny-beach-inn-demo.vercel.app/leave`; with `CANONICAL_HOST` set it will redirect to the new address.
-
-## Receipt emails
-- Off unless **`RESEND_API_KEY`** and **`RESEND_FROM`** are set (optional `RESEND_REPLY_TO`). Sent for Stripe-paid orders and confirmed Cloudbeds imports. Simulated payments send no email unless `EMAIL_SIMULATED=1` (testing only, never on a public site).
-
-## Cloudbeds Day Pass import
-- **`CLOUDBEDS_API_KEY`** (read access is enough; the app only sends GET requests). Optional `CLOUDBEDS_PROPERTY_ID` (default 240736962195648). Unset = no import, but the hold-back still applies (Cloudbeds sells either way); switch it off in Admin.
-- Syncs by itself at most every 10 minutes when the booking form, Staff or Admin is used (never holds a page up more than ~4 s); Admin has "Sync Cloudbeds now". Daily backstop: `vercel.json` cron → `/api/cron/cloudbeds`, which needs **`CRON_SECRET`** (Vercel sends it as `Authorization: Bearer …`).
-- Our site keeps back what Cloudbeds could still sell that day (unsold Family units × 4 + other unsold units × "people per other unit", default 1; set in Admin, default 17 / 10 units). Each Day Pass room is matched on its Cloudbeds sub-reservation; a room removed from a reservation releases its ticket. `not_confirmed` reservations are held but only emailed once confirmed. Cloudbeds sales are always imported, even over the cap; Admin shows an alert when that happens.
+- DNS (GoDaddy): CNAME `passes` → `9b131aaa00de8c09.vercel-dns-017.com` (domain already attached in Vercel).
+- QR codes: `share/exit-sign-checkout-qr-passes.png` (→ `/leave`) and `share/scan-me-passes.png` (→ home page).
 
 ## Tech
-Next.js 15 + Postgres (`pg`). Tables `flow_ticket`, `flow_item`, `flow_event` are created automatically on first request. Env: `DATABASE_URL`, `AUTH_SECRET`.
+Next.js 15 (App Router) + Postgres (`pg`), plain CSS. Guest pages use `src/app/patron.css` (the hotel website's fonts and colours); staff pages use `globals.css`.

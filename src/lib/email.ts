@@ -42,19 +42,19 @@ export async function renderTicketEmail(t: Ticket, items: ItemRow[], baseUrl: st
     ? [...items].sort((a, b) => order(a.item) - order(b.item)).map((i) => `${i.qty} × ${(ITEMS[i.item] ?? i.item).toLowerCase()}`)
     : ["Beach entry only. Food and drinks are paid on the day."];
   const total = money(t.total, t.currency, t.jmd_display);
-  // Cloudbeds bookings are paid (or not) on Cloudbeds: don't claim our site took a payment.
+  // Cloudbeds tickets are only emailed once Cloudbeds shows the reservation paid in full (the paid gate).
   const cb = t.source === "cloudbeds";
-  const intro = cb ? "Thanks for booking. Your beach pass is below." : "Thanks for booking. Your payment went through and your beach pass is below.";
-  const totalLabel = cb ? "Booking total" : "Total paid";
+  const intro = cb ? "Thanks for booking with Sunny Beach Inn. Your payment is confirmed and your beach pass is below." : "Thanks for booking. Your payment went through and your beach pass is below.";
+  const totalLabel = cb ? "Paid" : "Total paid";
   const link = baseUrl ? `${baseUrl}/ticket/${t.id}` : "";
   const qrBase64 = (await QRCode.toBuffer(t.id, { type: "png", margin: 2, width: 320, errorCorrectionLevel: "M" })).toString("base64");
   const subject = `Your Sunny Beach Inn beach pass – ${date}`;
 
   const row = (k: string, v: string) => `<tr><td style="padding:4px 12px 4px 0;color:#5d7380">${k}</td><td style="padding:4px 0"><b>${v}</b></td></tr>`;
-  const html = `<!DOCTYPE html><html><body style="margin:0;background:#fbf6ec;font-family:Arial,Helvetica,sans-serif;color:#10303f">
+  const html = `<!DOCTYPE html><html><body style="margin:0;background:#FDF3D3;font-family:Arial,Helvetica,sans-serif;color:#123B4A">
 <div style="max-width:520px;margin:0 auto;padding:16px">
 <div style="background:#fff;border-radius:12px;padding:20px">
-<h1 style="font-family:Georgia,serif;font-size:22px;margin:0 0 12px">Sunny Beach Inn</h1>
+<h1 style="font-family:'DM Serif Display',Georgia,serif;font-weight:400;font-size:26px;margin:0 0 12px;color:#123B4A">Sunny Beach Inn</h1>
 <p style="margin:0 0 12px">Hi ${esc(first)},</p>
 <p style="margin:0 0 16px">${intro}</p>
 <table style="border-collapse:collapse;font-size:15px;margin:0 0 12px">
@@ -70,7 +70,7 @@ ${row(totalLabel, esc(total))}
 <div style="color:#5d7380;font-size:13px;margin-top:8px">Your entry code</div>
 <div style="font-size:34px;font-weight:bold;letter-spacing:6px;font-family:'Courier New',monospace">${esc(t.ref)}</div>
 </div>
-${link ? `<p style="text-align:center;margin:0 0 16px"><a href="${esc(link)}" style="display:inline-block;background:#0e7c86;color:#fff;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:bold">Open your pass</a></p>` : ""}
+${link ? `<p style="text-align:center;margin:0 0 16px"><a href="${esc(link)}" style="display:inline-block;background:#F6C343;color:#123B4A;text-decoration:none;padding:14px 24px;border-radius:10px;font-weight:bold">Open your pass</a></p>` : ""}
 <p style="margin:0 0 8px">Show the QR code (or tell staff your code) at the entrance.</p>
 <ul style="margin:0 0 12px;padding-left:20px">
 <li>Entry until 4 PM. The beach closes at 5 PM.</li>

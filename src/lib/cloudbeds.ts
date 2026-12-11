@@ -2,15 +2,20 @@ import { randomBytes } from "crypto";
 import { after } from "next/server";
 import type { PoolClient } from "pg";
 import { q, tx, newRef } from "./db";
-import { quote, todayJM, jmdSum, ADULT_ENTRY, DAY_PASS, FAMILY_PASS, type PassKey } from "./passes";
+import { quote, todayJM, jmdSum, ENTRY, DAY_PASS, FAMILY_PASS, type PassKey } from "./passes";
 import { getCapacity, phaseFor, taken, cbSettings, LAST_ENTRY } from "./capacity";
 import { emailTicketIfNeeded } from "./email";
 
 /*
  * Cloudbeds Day Pass import (READ-ONLY: this module only ever sends GET requests to Cloudbeds).
- * Each Cloudbeds "Day Pass" room line becomes one paid flow_ticket (source 'cloudbeds', ext_ref
+ * Guests book and pay on the hotel's Cloudbeds booking engine; this is the ONLY source of tickets.
+ * Each Cloudbeds "Day Pass" room line becomes one flow_ticket (source 'cloudbeds', ext_ref
  * '<reservationID>:<subReservationID>', or '<reservationID>:<n>' when Cloudbeds gives no usable
- * subReservationID) so the gate, kitchen and capacity count see Cloudbeds guests too.
+ * subReservationID) so the gate, kitchen and capacity count see Cloudbeds guests.
+ *
+ * Paid gate: a ticket is only 'paid' (valid at the gate, emailed its QR) once Cloudbeds shows the reservation
+ * fully paid, confirmed with a getReservation call (see isPaid). Until then it is 'pending': it holds its
+ * spot in the capacity count, but gets no email and is refused at the gate. Later syncs and webhooks re-check.
  * Everything is a no-op unless CLOUDBEDS_API_KEY is set.
  */
 
@@ -30,11 +35,11 @@ const PLAN_BY_ID: Record<string, PassKey> = {
 };
 const PLAN_BY_NAME: [RegExp, PassKey][] = [[/beach escape/i, "entry"], [/sunny experience/i, "day"], [/family escape/i, "family"]];
 const ACTIVE = new Set(["confirmed", "not_confirmed", "checked_in", "checked_out"]);
-/** Only these get the receipt email (a not_confirmed reservation is held and imported, but not emailed until confirmed). */
-const EMAILABLE = new Set(["confirmed", "checked_in"]);
+/** Reservation statuses that can count as paid (a not_confirmed reservation is held as 'pending', never paid). */
+const PAID_STATUSES = new Set(["confirmed", "checked_in"]);
 
 export const cbConfigured = () => !!process.env.CLOUDBEDS_API_KEY?.trim();
-const propertyId = () => process.env.CLOUDBEDS_PROPERTY_ID?.trim() || DEFAULT_PROPERTY;
+export const propertyId = () => process.env.CLOUDBEDS_PROPERTY_ID?.trim() || DEFAULT_PROPERTY;
 
 /* ---------- Shapes (only the fields we read) ---------- */
 
@@ -49,8 +54,10 @@ export type CbGuest = {
   guestID?: string | null; guestFirstName?: string | null; guestLastName?: string | null; guestName?: string | null;
   guestEmail?: string | null; guestPhone?: string | null; guestCellPhone?: string | null; isMainGuest?: boolean | null;
 };
+type CbBalanceDetailed = { grandTotal?: number | string | null; paid?: number | string | null };
 export type CbReservation = {
   reservationID: string; status: string; dateCreated?: string | null;
+  balance?: number | string | null; balanceDetailed?: CbBalanceDetailed | CbBalanceDetailed[] | null; propertyID?: string | null;
   reservationCheckIn?: string | null; startDate?: string | null; guestID?: string | null; guestName?: string | null;
   rooms?: CbRoom[] | null; guestList?: Record<string, CbGuest> | CbGuest[] | null;
 };
@@ -66,6 +73,35 @@ export type CbLine = {
 
 const n0 = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
 const clean = (v: unknown, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** Cloudbeds sends money as numbers or strings ("160.00"); anything unreadable is NaN. */
+const money = (v: unknown) => (v === null || v === undefined || v === "" ? NaN : Number(String(v).replace(/,/g, "").trim()));
+
+/**
+ * Paid gate: the reservation is confirmed (or checked in), nothing is owed, and Cloudbeds' own breakdown
+ * shows paid >= grand total > 0. A deposit-only, unpaid, cancelled or unreadable reservation is NOT paid.
+ * balanceDetailed may be one object or (for group/multi-room) a list, which is summed.
+ */
+export function isPaid(r: Pick<CbReservation, "status" | "balance" | "balanceDetailed"> | null | undefined): boolean {
+  if (!r || !PAID_STATUSES.has(String(r.status ?? ""))) return false;
+  const balance = money(r.balance);
+  if (!Number.isFinite(balance) || balance > 0.005) return false;
+  const parts = Array.isArray(r.balanceDetailed) ? r.balanceDetailed : r.balanceDetailed ? [r.balanceDetailed] : [];
+  if (!parts.length) return false;
+  let paid = 0, grand = 0;
+  for (const p of parts) {
+    const pd = money(p?.paid), gt = money(p?.grandTotal);
+    if (!Number.isFinite(pd) || !Number.isFinite(gt)) return false;
+    paid += pd; grand += gt;
+  }
+  return grand > 0 && paid + 0.005 >= grand;
+}
+/** From list data (getReservationsWithRateDetails): false when it already shows the reservation isn't paid, so no confirming call is needed. */
+function mayBePaid(r: CbReservation): boolean {
+  if (!PAID_STATUSES.has(String(r.status ?? ""))) return false;
+  if (r.balance === undefined && r.balanceDetailed === undefined) return true; // no money fields: ask getReservation
+  return isPaid(r);
+}
 
 function planFor(r: CbRoom): { pass: PassKey; known: boolean } {
   for (const id of [r.ratePlanID, r.rateID]) if (id && PLAN_BY_ID[String(id)]) return { pass: PLAN_BY_ID[String(id)], known: true };
@@ -93,10 +129,10 @@ export function linesFor(res: CbReservation): CbLine[] {
     const { pass, known } = planFor(r);
     let a = n0(r.adults), c = n0(r.children);
     if (pass === "family") { a = Math.min(4, Math.max(1, a)); c = 4 - a; } // count a Family unit as 4 (staff admit up to 4)
-    else { if (a + c < 1) a = 1; if (pass === "entry" && a < 1) { a = 1; } }
+    else if (a + c < 1) a = 1; // Entry: everyone pays the same, a unit for one child is 1 person
     const qq = quote({ pass, adults: a, children: c });
     const people = qq?.people ?? a + c;
-    const list = qq?.total ?? (pass === "entry" ? ADULT_ENTRY * a : pass === "family" ? FAMILY_PASS : DAY_PASS * people);
+    const list = qq?.total ?? (pass === "entry" ? ENTRY * people : pass === "family" ? FAMILY_PASS : DAY_PASS * people);
     const rates = r.detailedRoomRates && !Array.isArray(r.detailedRoomRates) ? Object.values(r.detailedRoomRates) : [];
     const cb = Math.round(rates.reduce<number>((s, v) => s + (Number(v) || 0), 0) * 100);
     const total = cb > 0 ? cb : list;
@@ -146,8 +182,12 @@ async function setItems(c: PoolClient, id: string, items: Record<string, number>
 
 type Existing = { id: string; status: string; d: string; pass: PassKey; adults: number; children: number; people: number; admitted_total: number; inside: number; name: string; email: string; phone: string };
 
-/** Apply one room line. Returns the new ticket id when one was created. Idempotent. */
-async function applyLine(l: CbLine, res: ApplyResult, today: string): Promise<string | null> {
+/**
+ * Apply one room line. `paid` is the reservation's paid gate (only consulted for lines that aren't paid yet).
+ * Returns the new ticket id when one was created. Idempotent. Tickets that became paid (with an email address)
+ * are added to res.toEmail.
+ */
+async function applyLine(l: CbLine, res: ApplyResult, today: string, paid: boolean): Promise<string | null> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(l.visitDate)) { res.skipped++; return null; }
   return tx(async (c) => {
     const [ex0] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d FROM flow_ticket WHERE ext_ref=$1`, [l.extRef])).rows as { d: string }[];
@@ -160,12 +200,16 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string): Promise<st
       const id = randomBytes(16).toString("base64url");
       await c.query(
         `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, visit_date, name, phone, email, total, currency, jmd_display, status, paid_at, lynk_ref, source, ext_ref)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'usd',$12,'paid',now(),$13,'cloudbeds',$14)`,
-        [id, newRef(), l.pass, l.adults, l.children, l.people, l.visitDate, l.name, l.phone, l.email, l.total, l.jmd, `Cloudbeds ${l.reservationID}`, l.extRef]);
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'usd',$12,$15,CASE WHEN $15='paid' THEN now() END,$13,'cloudbeds',$14)`,
+        [id, newRef(), l.pass, l.adults, l.children, l.people, l.visitDate, l.name, l.phone, l.email, l.total, l.jmd, `Cloudbeds ${l.reservationID}`, l.extRef, paid ? "paid" : "pending"]);
       await setItems(c, id, l.items);
-      await ev(c, id, "paid", `Imported from Cloudbeds ${l.reservationID}`);
+      if (paid) {
+        await ev(c, id, "paid", `Imported from Cloudbeds ${l.reservationID} (paid in full)`);
+        if (l.email) res.toEmail.push(id);
+      } else {
+        await ev(c, id, "cb_pending", `Imported from Cloudbeds ${l.reservationID} (${l.cbStatus || "status unknown"}) — waiting for full payment; spot held, no QR yet`);
+      }
       if (!l.known) res.alerts += await alertOnce(c, id, `Unknown Cloudbeds rate plan — check (${l.rateLabel})`);
-      if (!EMAILABLE.has(l.cbStatus)) await ev(c, id, "cb_unconfirmed", `Cloudbeds status ${l.cbStatus} — receipt email waits for confirmation`);
       await unitAlert(c, id, l, res);
       if (l.visitDate === today) {
         const hhmm = l.createdLocal?.startsWith(today) ? l.createdLocal.slice(11, 16) : "";
@@ -179,7 +223,7 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string): Promise<st
     // Existing ticket.
     const admitted = ex.admitted_total > 0 || ex.inside > 0;
     if (!l.active) {
-      if (ex.status !== "paid") return null;
+      if (ex.status !== "paid" && ex.status !== "pending") return null;
       if (!admitted) {
         await c.query(`UPDATE flow_ticket SET status='declined' WHERE id=$1`, [ex.id]);
         await ev(c, ex.id, "declined", `Cancelled in Cloudbeds (${l.cbStatus || "room cancelled"}) — spot released`);
@@ -190,11 +234,17 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string): Promise<st
       return null;
     }
     let changed = false;
+    let nowPaid = false;
     if (ex.status === "declined") {
       if (admitted) return null;
-      await c.query(`UPDATE flow_ticket SET status='paid' WHERE id=$1`, [ex.id]);
-      await ev(c, ex.id, "paid", `Re-activated in Cloudbeds ${l.reservationID}`);
+      await c.query(`UPDATE flow_ticket SET status=$2, paid_at=CASE WHEN $2='paid' THEN now() END WHERE id=$1`, [ex.id, paid ? "paid" : "pending"]);
+      await ev(c, ex.id, paid ? "paid" : "cb_pending", `Re-activated in Cloudbeds ${l.reservationID}${paid ? " (paid in full)" : " — waiting for full payment"}`);
       changed = true;
+      nowPaid = paid;
+    } else if (ex.status === "pending" && paid) {
+      await c.query(`UPDATE flow_ticket SET status='paid', paid_at=now() WHERE id=$1`, [ex.id]);
+      await ev(c, ex.id, "paid", `Payment confirmed in Cloudbeds ${l.reservationID} (paid in full)`);
+      nowPaid = true;
     }
     const diffs: string[] = [];
     if (ex.d !== l.visitDate) diffs.push(`date ${ex.d} → ${l.visitDate}`);
@@ -217,9 +267,8 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string): Promise<st
         [ex.id, l.name !== "Cloudbeds guest" ? l.name : ex.name, l.email || ex.email, l.phone || ex.phone]);
     }
     if (changed) { res.updated++; res.alerts += await overCap(c, ex.id, admitted ? ex.d : l.visitDate); await unitAlert(c, ex.id, l, res); }
-    // Imported while not_confirmed and now confirmed: send the receipt that was held back.
-    if (EMAILABLE.has(l.cbStatus) && l.email && ex.status === "paid"
-      && (await c.query(`DELETE FROM flow_event WHERE ticket_id=$1 AND kind='cb_unconfirmed'`, [ex.id])).rowCount) res.toEmail.push(ex.id);
+    // Just became paid: send the receipt + QR (sendTicketEmail sends each ticket at most once).
+    if (nowPaid && (l.email || ex.email)) res.toEmail.push(ex.id);
     return null;
   });
 }
@@ -231,15 +280,15 @@ async function unitAlert(c: PoolClient, id: string, l: CbLine, res: ApplyResult)
   if (l.people > per) res.alerts += await alertOnce(c, id, `Cloudbeds sold ${l.people} people on one ${l.rateLabel} unit (hold assumes ${per}) — check capacity and the rate's occupancy limit in Cloudbeds`);
 }
 
-/** A reservation's paid tickets whose room line is gone (room removed, or no longer a Day Pass room): release them. */
+/** A reservation's paid/pending tickets whose room line is gone (room removed, or no longer a Day Pass room): release them. */
 async function dropMissing(reservationID: string, seen: Set<string>, res: ApplyResult) {
   const rows = await q<{ id: string; ext_ref: string }>(
-    `SELECT id, ext_ref FROM flow_ticket WHERE source='cloudbeds' AND status='paid' AND split_part(ext_ref, ':', 1)=$1`, [reservationID]);
+    `SELECT id, ext_ref FROM flow_ticket WHERE source='cloudbeds' AND status IN ('paid','pending') AND split_part(ext_ref, ':', 1)=$1`, [reservationID]);
   for (const r of rows) {
     if (seen.has(r.ext_ref)) continue;
     await tx(async (c) => {
       const [t] = (await c.query(`SELECT id, status, admitted_total, inside FROM flow_ticket WHERE id=$1 FOR UPDATE`, [r.id])).rows as { id: string; status: string; admitted_total: number; inside: number }[];
-      if (!t || t.status !== "paid") return;
+      if (!t || (t.status !== "paid" && t.status !== "pending")) return;
       if (t.admitted_total > 0 || t.inside > 0) {
         res.alerts += await alertOnce(c, t.id, `Room removed from Cloudbeds ${reservationID} but guest was already admitted — check`);
         return;
@@ -251,20 +300,51 @@ async function dropMissing(reservationID: string, seen: Set<string>, res: ApplyR
   }
 }
 
+/** Confirms a reservation is paid with one getReservation call, cached per reservation for this checker's lifetime. */
+export type PaidChecker = { check: (reservationID: string) => Promise<boolean>; calls: () => number };
+export function paidChecker(): PaidChecker {
+  const cache = new Map<string, Promise<boolean>>();
+  let calls = 0;
+  return {
+    calls: () => calls,
+    check: (rid) => {
+      let p = cache.get(rid);
+      if (!p) {
+        calls++;
+        p = cbGetOne("getReservation", { propertyID: propertyId(), reservationID: rid })
+          .then((r) => isPaid(r))
+          .catch((e) => { console.error("Cloudbeds getReservation failed:", safeErr(e)); return false; }); // unknown = not paid yet; re-checked later
+        cache.set(rid, p);
+      }
+      return p;
+    },
+  };
+}
+
 /**
  * Apply a batch of Cloudbeds reservations (exported for tests). Returns the tickets that should get their
- * receipt email in `toEmail` (new, confirmed, with an address); pass `{ email: true }` to send them here.
+ * receipt email in `toEmail` (just became paid, with an address); pass `{ email: true }` to send them here.
+ * The paid gate is confirmed with getReservation only when the list data doesn't already rule it out AND
+ * a line of the reservation would become paid (new in the import window, or currently pending/declined).
  */
-export async function applyReservations(list: CbReservation[], opts: { email?: boolean } = {}): Promise<ApplyResult> {
+export async function applyReservations(list: CbReservation[], opts: { email?: boolean; checker?: PaidChecker } = {}): Promise<ApplyResult> {
   const res: ApplyResult = { created: [], updated: 0, cancelled: 0, alerts: 0, skipped: 0, toEmail: [] };
   const today = todayJM();
+  const checker = opts.checker ?? paidChecker();
   for (const r of list) {
     const lines = linesFor(r);
-    for (const l of lines) {
-      const id = await applyLine(l, res, today);
-      if (id) { res.created.push(id); if (l.email && EMAILABLE.has(l.cbStatus)) res.toEmail.push(id); }
-    }
     const rid = clean(r.reservationID, 40);
+    let paid = false;
+    const live = lines.filter((l) => l.active);
+    if (rid && live.length && mayBePaid(r)) {
+      const st = new Map((await q<{ ext_ref: string; status: string }>(`SELECT ext_ref, status FROM flow_ticket WHERE ext_ref = ANY($1::text[])`, [live.map((l) => l.extRef)])).map((x) => [x.ext_ref, x.status]));
+      const inWindow = (l: CbLine) => /^\d{4}-\d{2}-\d{2}$/.test(l.visitDate) && l.visitDate >= today && l.visitDate <= addDays(today, WINDOW_DAYS);
+      if (live.some((l) => (st.has(l.extRef) ? st.get(l.extRef) !== "paid" : inWindow(l)))) paid = await checker.check(rid);
+    }
+    for (const l of lines) {
+      const id = await applyLine(l, res, today, paid);
+      if (id) res.created.push(id);
+    }
     // Only when Cloudbeds sent the reservation's room list: a reply without rooms says nothing about them.
     if (rid && Array.isArray(r.rooms) && r.rooms.length) await dropMissing(rid, new Set(lines.map((l) => l.extRef)), res);
   }
@@ -292,6 +372,14 @@ async function cbGet(method: string, params: Record<string, string>): Promise<{ 
   const j = (await r.json().catch(() => null)) as { success?: boolean; data?: CbReservation[]; total?: number; message?: string } | null;
   if (!r.ok || !j || j.success === false) throw new Error(`Cloudbeds HTTP ${r.status}${j?.message ? " " + String(j.message).slice(0, 80) : ""}`);
   return { data: Array.isArray(j.data) ? j.data : [], total: Number(j.total) || 0 };
+}
+
+async function cbGetOne(method: string, params: Record<string, string>): Promise<CbReservation | null> {
+  const url = API + method + "?" + new URLSearchParams(params).toString();
+  const r = await fetch(url, { method: "GET", headers: { "x-api-key": process.env.CLOUDBEDS_API_KEY!.trim(), accept: "application/json" }, signal: AbortSignal.timeout(10000), cache: "no-store" });
+  const j = (await r.json().catch(() => null)) as { success?: boolean; data?: CbReservation; message?: string } | null;
+  if (!r.ok || !j || j.success === false) throw new Error(`Cloudbeds HTTP ${r.status}${j?.message ? " " + String(j.message).slice(0, 80) : ""}`);
+  return j.data && typeof j.data === "object" && !Array.isArray(j.data) ? j.data : null;
 }
 
 /** Jamaica wall-clock "YYYY-MM-DD HH:MM:SS" (Cloudbeds compares modifiedFrom in the property's time zone). */
@@ -331,7 +419,9 @@ export async function syncCloudbeds(opts: { full?: boolean } = {}): Promise<Sync
         all.push(...r.data);
         if (r.data.length < PAGE_SIZE || all.length >= r.total) break;
       }
-      const applied = await applyReservations(all);
+      const checker = paidChecker();
+      const applied = await applyReservations(all, { checker });
+      calls += checker.calls();
       toEmail = applied.toEmail;
       await putSetting("cb_last_ok", started.toISOString());
       if (full) await putSetting("cb_last_full", started.toISOString());
@@ -363,6 +453,33 @@ async function withSyncLock(fn: () => Promise<SyncResult>): Promise<SyncResult> 
     return await fn();
   } finally {
     await q(`DELETE FROM flow_setting WHERE key='cb_sync_lock' AND value=$1`, [mine]).catch(() => {});
+  }
+}
+
+/**
+ * Webhook: re-import one reservation (reservation/created, reservation/status_changed). One
+ * getReservationsWithRateDetails call for the reservation, plus one getReservation when it may have
+ * just become paid. Idempotent (tickets are keyed on the room line; emails go out at most once). Never throws.
+ */
+export async function syncReservation(reservationID: string): Promise<SyncResult> {
+  const rid = clean(reservationID, 40);
+  if (!cbConfigured()) return { ok: true, skipped: "Cloudbeds not configured" };
+  if (!/^[A-Za-z0-9-]{1,40}$/.test(rid)) return { ok: false, error: "bad reservation id" };
+  if ((await getSetting("cb_enabled").catch(() => null)) === "0") return { ok: true, skipped: "Cloudbeds sync is off" };
+  let calls = 1;
+  try {
+    const r = await cbGet("getReservationsWithRateDetails", { propertyID: propertyId(), reservationID: rid, includeGuestsDetails: "true", pageSize: "10", pageNumber: "1" });
+    const list = r.data.filter((x) => clean(x.reservationID, 40) === rid);
+    const checker = paidChecker();
+    const applied = await applyReservations(list, { checker });
+    calls += checker.calls();
+    await sendReceipts(applied.toEmail);
+    return { ok: true, fetched: list.length, calls, result: { created: applied.created.length, updated: applied.updated, cancelled: applied.cancelled, alerts: applied.alerts, skipped: applied.skipped } };
+  } catch (e) {
+    const error = safeErr(e);
+    console.error("Cloudbeds webhook sync failed:", error);
+    await putSetting("cb_last_error", `${new Date().toISOString()} webhook ${rid}: ${error}`).catch(() => {});
+    return { ok: false, calls, error };
   }
 }
 

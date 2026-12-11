@@ -1,0 +1,143 @@
+/* Guest-facing pages, matched to www.thesunnybeachinn.com. Everything is scoped to .sbi so the
+   staff / kitchen / admin screens (globals.css) are untouched. */
+.sbi{
+  --ink:#123B4A;--ink-2:#2F4C57;--ink-deep:#0E3140;--sea:#157C7A;--sea-bright:#22A6A2;--spray:#EEF7F5;
+  --sun:#F6C343;--sun-deep:#E9B126;--sun-soft:#FDF3D3;--gold:#B48A47;--clay:#A44A2E;
+  --line:rgba(18,59,74,.14);--line-2:rgba(18,59,74,.28);
+  --serif:'DM Serif Display',Georgia,'Times New Roman',serif;
+  --sans:'Instrument Sans',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --gutter:clamp(20px,4vw,48px);
+  background:#fff;color:var(--ink);font-family:var(--sans);font-size:1rem;line-height:1.55;
+  min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased;
+}
+.sbi *{box-sizing:border-box}
+.sbi a{color:var(--sea)}
+.sbi h1,.sbi h2,.sbi h3{font-family:var(--serif);font-weight:400;letter-spacing:-.01em;color:var(--ink);margin:0 0 .4em;text-transform:none}
+.sbi h1{font-size:clamp(2.6rem,1.1rem + 5.2vw,4.6rem);line-height:1}
+.sbi h2{font-size:clamp(1.9rem,1.5rem + 2.3vw,3rem);line-height:1.08;text-wrap:balance}
+.sbi h3{font-size:clamp(1.6rem,1.3rem + 1vw,2.1rem);line-height:1.15}
+.sbi p{margin:0 0 1em}
+.sbi .lead{font-size:1.2rem;line-height:1.55;color:var(--ink-2);max-width:34em}
+.sbi .muted{color:var(--ink-2)}
+.sbi .small{font-size:.92rem}
+.p-wrap{width:100%;max-width:calc(1200px + 2*var(--gutter));margin:0 auto;padding:0 var(--gutter)}
+.p-main{flex:1}
+.p-narrow{max-width:calc(640px + 2*var(--gutter))}
+
+/* Header */
+.p-head{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.94);-webkit-backdrop-filter:saturate(1.4) blur(10px);backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line)}
+.p-head-in{height:72px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.p-logo{display:block;width:168px;line-height:0}
+.p-logo img{width:100%;height:auto}
+.p-nav{display:flex;align-items:center;gap:24px}
+.p-navlink{color:var(--ink)!important;text-decoration:none;font-weight:500;font-size:.98rem;display:none}
+.p-navlink:hover{text-decoration:underline}
+@media (min-width:720px){.p-head-in{height:84px}.p-logo{width:208px}.p-navlink{display:inline}}
+
+/* Buttons (same as the hotel site) */
+.sbi .p-btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:50px;padding:0 24px;border-radius:10px;font:600 1rem/1 var(--sans);border:2px solid transparent;cursor:pointer;text-decoration:none;text-align:center;transition:background .15s,color .15s,border-color .15s}
+.sbi .p-btn-sun{background:var(--sun);color:var(--ink)}
+.sbi .p-btn-sun:hover{background:var(--sun-deep)}
+.sbi .p-btn-line{background:transparent;color:var(--ink);border-color:var(--ink)}
+.sbi .p-btn-line:hover{background:var(--ink);color:#fff}
+.sbi .p-btn-line-light{background:transparent;color:#fff;border-color:#fff}
+.sbi .p-btn-line-light:hover{background:#fff;color:var(--ink)}
+.sbi .p-btn-sm{min-height:40px;padding:0 16px;font-size:.95rem}
+.sbi .p-btn-block{display:flex;width:100%}
+.sbi .p-btn-big{min-height:60px;font-size:1.1rem}
+.sbi .p-btn:disabled{opacity:.45;cursor:not-allowed}
+.sbi .p-link{background:none;border:0;padding:0;color:var(--ink);font:500 1rem var(--sans);text-decoration:underline;cursor:pointer}
+
+/* Sections */
+.p-sec{padding:clamp(40px,7vw,96px) 0}
+.p-sec-sun{background:var(--sun-soft)}
+.p-sec-spray{background:var(--spray)}
+.p-hero{padding:clamp(40px,7vw,88px) 0 clamp(28px,4vw,48px);background:var(--sun-soft)}
+.p-hero .lead{margin-bottom:0}
+.p-eyebrow{font-weight:600;color:var(--sea);letter-spacing:.02em;margin:0 0 .6rem}
+
+/* Steps */
+.p-steps{list-style:none;margin:0 0 28px;padding:0;display:flex;flex-wrap:wrap;gap:8px 20px;font-size:.95rem;color:var(--ink-2)}
+.p-steps li{display:flex;align-items:center;gap:8px}
+.p-steps b{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;border:2px solid var(--line-2);font-weight:600;font-size:.88rem;color:var(--ink-2)}
+.p-steps li.on{color:var(--ink);font-weight:600}
+.p-steps li.on b{background:var(--ink);border-color:var(--ink);color:#fff}
+.p-steps li.done b{background:var(--sun);border-color:var(--sun);color:var(--ink)}
+
+/* Pass options (like the hotel's .opts) */
+.p-opts{list-style:none;margin:0;padding:0;display:grid;gap:40px;grid-template-columns:1fr}
+@media (min-width:860px){.p-opts{grid-template-columns:repeat(3,1fr);gap:40px}}
+.p-opt{border-top:2px solid var(--ink);padding-top:24px;display:flex;flex-direction:column;gap:14px}
+.p-opt h3{margin:0}
+.p-opt p{margin:0;font-size:1.08rem;color:var(--ink-2)}
+.p-price,.p-opt .p-price{font-family:var(--serif);font-size:clamp(2.2rem,1.8rem + 1.4vw,3rem);line-height:1;color:var(--ink);margin:0}
+.p-price small{font-family:var(--sans);font-size:1.02rem;font-weight:700;color:var(--ink-2);margin-left:10px}
+.p-price-sub{font-size:1rem;color:var(--ink-2);margin-top:-6px}
+.p-inc{margin:0;padding:0;list-style:none;display:grid;gap:6px;color:var(--ink)}
+.p-inc li{padding-left:26px;position:relative}
+.p-inc li:before{content:"";position:absolute;left:2px;top:.5em;width:12px;height:7px;border-left:2px solid var(--sea);border-bottom:2px solid var(--sea);transform:rotate(-45deg)}
+.p-opt .p-btn{margin-top:auto;align-self:flex-start}
+
+/* Panels */
+.p-panel{background:#fff;border:1px solid var(--line);border-radius:16px;padding:clamp(20px,4vw,36px);box-shadow:0 10px 40px rgba(18,59,74,.06)}
+.p-panel + .p-panel{margin-top:20px}
+.p-field{display:block;font-weight:600;margin:22px 0 8px}
+.sbi select,.sbi input[type=text]{width:100%;min-height:52px;padding:0 14px;border:1.5px solid var(--line-2);border-radius:10px;font:500 1.05rem var(--sans);color:var(--ink);background:#fff}
+.sbi select:focus,.sbi input:focus,.sbi button:focus-visible,.sbi a:focus-visible{outline:3px solid var(--sea-bright);outline-offset:2px}
+.p-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-top:1px solid var(--line);margin-top:24px;padding-top:18px}
+.p-total b{font-family:var(--serif);font-weight:400;font-size:2rem;line-height:1}
+.p-total small{color:var(--ink-2);font-size:1rem;margin-left:6px}
+.p-actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:24px}
+.p-actions .p-btn-sun{flex:1;min-width:200px}
+.p-err{background:#FBEAE4;color:#7E3420;border-left:4px solid var(--clay);padding:12px 14px;border-radius:8px;margin:16px 0 0;font-weight:500}
+.p-ok{background:var(--spray);border-left:4px solid var(--sea);padding:12px 14px;border-radius:8px;margin:0 0 16px;font-weight:500}
+.p-note{background:var(--sun-soft);border-radius:12px;padding:16px 18px;color:var(--ink);margin:20px 0 0}
+.p-note p:last-child{margin:0}
+
+/* Summary list */
+.p-sum{margin:0;display:grid;grid-template-columns:auto 1fr;gap:8px 20px;font-size:1.05rem}
+.p-sum dt{color:var(--ink-2)}
+.p-sum dd{margin:0;font-weight:600}
+
+/* Hand-off instructions */
+.p-how{counter-reset:how;list-style:none;margin:18px 0 0;padding:0;display:grid;gap:14px}
+.p-how li{counter-increment:how;position:relative;padding-left:44px;font-size:1.06rem}
+.p-how li:before{content:counter(how);position:absolute;left:0;top:-2px;width:30px;height:30px;border-radius:50%;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:600;font-size:.9rem}
+.p-pick{display:inline-block;background:var(--spray);border:1px solid var(--line);border-radius:8px;padding:2px 8px;font-weight:600;white-space:nowrap}
+
+/* Date picker: unavailable days greyed out, never a number */
+.p-cal-head{display:flex;justify-content:space-between;align-items:baseline;margin:0 0 6px}
+.p-cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.p-cal-h{text-align:center;font-size:.8rem;font-weight:600;color:var(--ink-2);padding-bottom:2px}
+.p-cal-d{min-height:46px;border:1.5px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);font:500 1rem/1.05 var(--sans);cursor:pointer;padding:4px 0}
+.p-cal-d small{display:block;font-size:.68rem;font-weight:600;color:var(--sea);text-transform:uppercase;letter-spacing:.04em}
+.p-cal-d:hover:not(:disabled){border-color:var(--ink)}
+.p-cal-d.on{background:var(--ink);border-color:var(--ink);color:#fff}
+.p-cal-d.on small{color:var(--sun)}
+.p-cal-d:disabled{background:#F1F3F4;border-color:transparent;color:#A9B4B9;cursor:not-allowed;text-decoration:line-through}
+.p-cal-d:disabled small{color:#A9B4B9}
+.p-chosen{margin:12px 0 0;font-weight:600}
+
+/* Ticket */
+.p-pill{display:inline-block;padding:4px 12px;border-radius:999px;font-weight:700;font-size:.85rem;letter-spacing:.04em}
+.p-pill.paid{background:#DDF2E6;color:#14613A}
+.p-pill.pending{background:var(--sun-soft);color:#7A5B12}
+.p-pill.declined{background:#FBEAE4;color:#7E3420}
+.p-qr{background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px;display:inline-block;margin:18px 0 10px;line-height:0}
+.p-qr svg{width:min(240px,64vw);height:auto}
+.p-ref{font:700 2rem/1.1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.22em;background:var(--ink);color:var(--sun);padding:8px 16px 8px 22px;border-radius:12px;display:inline-block}
+.p-center{text-align:center}
+.sbi table{width:100%;border-collapse:collapse;font-size:1rem}
+.sbi th,.sbi td{text-align:left;padding:10px 6px;border-bottom:1px solid var(--line)}
+.sbi th{font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-2);font-weight:600}
+
+/* Footer */
+.sbi .p-foot{background:var(--ink);color:#fff;margin-top:auto;text-align:left;font-size:1rem;padding:0}
+.p-foot a{color:#fff}
+.p-foot-in{display:grid;gap:24px;padding-top:44px;padding-bottom:28px;grid-template-columns:1fr}
+@media (min-width:860px){.p-foot-in{grid-template-columns:1.2fr 1.2fr auto;align-items:start}}
+.p-foot-name{font-family:var(--serif);font-size:1.7rem;line-height:1.1;margin-bottom:8px}
+.p-foot p{margin:0;color:rgba(255,255,255,.85)}
+.p-foot-links{list-style:none;margin:0;padding:0;display:grid;gap:6px;color:rgba(255,255,255,.85)}
+.p-foot .p-btn{justify-self:start}
+.p-copy{border-top:1px solid rgba(255,255,255,.16);padding-top:16px;padding-bottom:24px;font-size:.88rem;color:rgba(255,255,255,.7)}

@@ -1,65 +1,94 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import QRCode from "qrcode";
 import { q, TICKET_COLS, type Ticket, type ItemRow } from "@/lib/db";
-import { PASSES, ITEMS, money } from "@/lib/passes";
-import { confirmPayment } from "@/lib/payments";
+import { PASSES, ITEMS, money, todayJM } from "@/lib/passes";
 import { selfCheckout } from "@/lib/actions";
-import { todayJM } from "@/lib/passes";
+import PatronShell, { TEL, PHONE, WHATSAPP } from "../../PatronShell";
 import Remember from "./Remember";
 
 export const dynamic = "force-dynamic";
+
+const longDate = (d: string) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 
 export default async function TicketPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ out?: string }> }) {
   const { id } = await params;
   const { out } = await searchParams;
   if (!/^[A-Za-z0-9_-]{22}$/.test(id)) notFound();
-  await confirmPayment(id); // returning from Stripe: confirm with Stripe before showing a pass
   const [t] = await q<Ticket>(`SELECT ${TICKET_COLS} FROM flow_ticket WHERE id=$1`, [id]);
-  if (!t) notFound();
-  if (t.status !== "paid") redirect(`/pay/${id}`);
+  // Passes come from Cloudbeds bookings. Old test tickets from the retired site checkout only show when the simulator is on.
+  if (!t || (t.source !== "cloudbeds" && process.env.ALLOW_SIMULATOR?.trim() !== "1")) notFound();
+
+  if (t.status !== "paid") {
+    const pending = t.status === "pending";
+    return (
+      <PatronShell>
+        <main className="p-main p-sec">
+          <div className="p-wrap p-narrow">
+            <div className="p-panel p-center">
+              <span className={`p-pill ${pending ? "pending" : "declined"}`}>{pending ? "CONFIRMING PAYMENT" : "CANCELLED"}</span>
+              <h1 style={{ fontSize: "2.4rem", marginTop: 16 }}>{pending ? "Almost there" : "This booking was cancelled"}</h1>
+              {pending ? (
+                <p className="lead" style={{ margin: "0 auto" }}>We&apos;re confirming your payment, your QR will be emailed shortly.</p>
+              ) : (
+                <p className="lead" style={{ margin: "0 auto" }}>This pass is no longer valid. If you think this is a mistake, please contact us.</p>
+              )}
+              <p className="muted" style={{ marginTop: 20 }}>{PASSES[t.pass].name} · {t.people} {t.people === 1 ? "person" : "people"} · {longDate(t.visit_date)}</p>
+              <p className="small muted">Questions? Call <a href={TEL}>{PHONE}</a> or <a href={WHATSAPP} target="_blank" rel="noopener">WhatsApp us</a>.</p>
+            </div>
+          </div>
+        </main>
+      </PatronShell>
+    );
+  }
+
   const items = await q<ItemRow>(`SELECT * FROM flow_item WHERE ticket_id=$1 ORDER BY item`, [id]);
   const svg = await QRCode.toString(id, { type: "svg", margin: 1, width: 260, errorCorrectionLevel: "M" });
   const canLeave = t.inside > 0 && t.visit_date === todayJM();
   return (
-    <main className="wrap" style={{ maxWidth: 520 }}>
-      <Remember id={id} />
-      {out === "1" && <div className="card center" role="status" style={{ borderLeft: "6px solid var(--green)" }}><b>Thanks for visiting Sunny Beach Inn! You&apos;re checked out.</b></div>}
-      {out === "0" && <div className="card center" role="status" style={{ borderLeft: "6px solid var(--coral)" }}><b>Couldn&apos;t check out. Please see security at the exit.</b></div>}
-      {canLeave && (
-        <form action={selfCheckout} className="card center">
-          <h2 style={{ marginTop: 0 }}>Leaving the beach?</h2>
-          <p className="muted" style={{ marginTop: 0 }}>Check yourself out here — no need to wait for security.</p>
-          <input type="hidden" name="id" value={id} />
-          <label>How many are leaving?{" "}
-            <select name="n" defaultValue={t.inside}>{Array.from({ length: t.inside }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n === t.inside ? `${n} (everyone)` : n}</option>)}</select>
-          </label>{" "}
-          <button className="btn">I&apos;m leaving</button>
-        </form>
-      )}
-      <div className="card center">
-        <span className="pill paid">PAID</span>
-        <h1>{PASSES[t.pass].name}</h1>
-        <div>{t.name} · {t.people} {t.people === 1 ? "person" : "people"}{t.pass !== "day" && t.children ? ` (${t.adults} adult, ${t.children} child)` : ""}</div>
-        <div className="muted">Visit date: <b>{t.visit_date}</b></div>
-        <div className="qr" style={{ margin: "1rem 0" }} dangerouslySetInnerHTML={{ __html: svg }} />
-        <div className="muted" style={{ fontSize: ".85rem" }}>Your entry code</div>
-        <div className="refbox">{t.ref}</div>
-        <div className="muted" style={{ fontSize: ".8rem", marginTop: ".4rem" }}>{money(t.total, t.currency, t.jmd_display)}</div>
-      </div>
-      <div className="card">
-        <h2>On this QR</h2>
-        {items.length ? (
-          <table>
-            <thead><tr><th>Item</th><th>Included</th><th>Used</th></tr></thead>
-            <tbody>{items.map((i) => <tr key={i.item}><td>{ITEMS[i.item] ?? i.item}</td><td>{i.qty}</td><td>{i.used}</td></tr>)}</tbody>
-          </table>
-        ) : (
-          <p className="none">Entry only. Food and drinks can be bought on the day.</p>
-        )}
-        <div className="notice">Show this QR code (or tell staff your code <b>{t.ref}</b>) at the entrance. No outside food or drinks. Entry closes at 4 PM; the beach closes at 5 PM.</div>
-        <p className="muted" style={{ fontSize: ".85rem" }}>Show this QR at the gate. Staff scan the same QR when they hand over your inclusions. Anything extra is paid on the day.</p>
-        <p className="muted" style={{ fontSize: ".85rem" }}>Entered {t.admitted_total} of {t.people} · Left {t.left_total}</p>
-      </div>
-    </main>
+    <PatronShell>
+      <main className="p-main p-sec" style={{ paddingTop: 28 }}>
+        <div className="p-wrap p-narrow">
+          <Remember id={id} />
+          {out === "1" && <p className="p-ok" role="status">Thanks for visiting Sunny Beach Inn! You&apos;re checked out.</p>}
+          {out === "0" && <p className="p-err" role="status" style={{ marginBottom: 16 }}>Couldn&apos;t check out. Please see security at the exit.</p>}
+          {canLeave && (
+            <form action={selfCheckout} className="p-panel p-center" style={{ marginBottom: 20 }}>
+              <h2 style={{ fontSize: "1.9rem" }}>Leaving the beach?</h2>
+              <p className="muted">Check yourself out here, no need to wait for security.</p>
+              <input type="hidden" name="id" value={id} />
+              <label className="p-field" htmlFor="n" style={{ marginTop: 0 }}>How many are leaving?</label>
+              <select id="n" name="n" defaultValue={t.inside} style={{ maxWidth: 220 }}>{Array.from({ length: t.inside }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n === t.inside ? `${n} (everyone)` : n}</option>)}</select>
+              <div style={{ marginTop: 14 }}><button className="p-btn p-btn-sun">I&apos;m leaving</button></div>
+            </form>
+          )}
+          <div className="p-panel p-center">
+            <span className="p-pill paid">PAID</span>
+            <h1 style={{ fontSize: "2.6rem", marginTop: 14 }}>{PASSES[t.pass].name}</h1>
+            <p style={{ margin: 0, fontWeight: 600 }}>{t.name} · {t.people} {t.people === 1 ? "person" : "people"}</p>
+            <p className="muted" style={{ margin: "4px 0 0" }}>{longDate(t.visit_date)}</p>
+            <div className="p-qr" dangerouslySetInnerHTML={{ __html: svg }} />
+            <p className="muted small" style={{ margin: "0 0 6px" }}>Your entry code</p>
+            <div className="p-ref">{t.ref}</div>
+            <p className="muted small" style={{ marginTop: 12 }}>Paid {money(t.total, t.currency, t.jmd_display)}</p>
+          </div>
+          <div className="p-panel">
+            <h2 style={{ fontSize: "1.8rem" }}>On this pass</h2>
+            {items.length ? (
+              <table>
+                <thead><tr><th>Item</th><th>Included</th><th>Used</th></tr></thead>
+                <tbody>{items.map((i) => <tr key={i.item}><td>{ITEMS[i.item] ?? i.item}</td><td>{i.qty}</td><td>{i.used}</td></tr>)}</tbody>
+              </table>
+            ) : (
+              <p className="muted">Beach entry. Food and drinks can be bought on the day.</p>
+            )}
+            <div className="p-note">
+              <p>Show this QR code (or tell staff your code <b>{t.ref}</b>) at the entrance. Staff scan the same code when they hand over anything included.</p>
+              <p>Entry until 4 PM. The beach closes at 5 PM. No outside food or drinks.</p>
+            </div>
+            <p className="muted small" style={{ marginTop: 14, marginBottom: 0 }}>Entered {t.admitted_total} of {t.people} · Left {t.left_total}</p>
+          </div>
+        </div>
+      </main>
+    </PatronShell>
   );
 }

@@ -4,15 +4,15 @@ import { leaveByCode } from "@/lib/actions";
 
 export default function LeaveForm() {
   const [s, act, pending] = useActionState(leaveByCode, {});
-  if (s.ok) return <p role="status" style={{ fontWeight: 700, color: "var(--green)" }}>{s.msg} 🌴</p>;
+  if (s.ok) return <p className="p-ok" role="status" style={{ marginBottom: 0 }}>{s.msg}</p>;
   return (
-    <form action={act} style={{ display: "grid", gap: ".6rem" }}>
-      <input name="code" aria-label="Your entry code" placeholder="Entry code e.g. ABC234" autoCapitalize="characters" required style={{ textTransform: "uppercase", fontSize: "1.3rem", textAlign: "center" }} />
-      <label>How many of your group are leaving?{" "}
-        <select name="n" defaultValue="1">{Array.from({ length: 10 }, (_, i) => i + 1).map((n) => <option key={n}>{n}</option>)}</select>
-      </label>
-      <button className="btn" disabled={pending}>Check out</button>
-      {s.msg && <p role="alert" style={{ color: "var(--coral)", fontWeight: 700 }}>{s.msg}</p>}
+    <form action={act} style={{ display: "grid", gap: 14, textAlign: "left" }}>
+      <label className="p-field" htmlFor="code" style={{ margin: 0 }}>Your entry code</label>
+      <input id="code" type="text" name="code" placeholder="e.g. ABC234" autoCapitalize="characters" autoComplete="off" required style={{ textTransform: "uppercase", fontSize: "1.3rem", textAlign: "center", letterSpacing: ".15em" }} />
+      <label className="p-field" htmlFor="n" style={{ margin: 0 }}>How many of your group are leaving?</label>
+      <select id="n" name="n" defaultValue="1">{Array.from({ length: 10 }, (_, i) => i + 1).map((n) => <option key={n}>{n}</option>)}</select>
+      <button className="p-btn p-btn-sun p-btn-block" disabled={pending}>{pending ? "Checking out…" : "Check out"}</button>
+      {s.msg && <p className="p-err" role="alert" style={{ margin: 0 }}>{s.msg}</p>}
     </form>
   );
 }

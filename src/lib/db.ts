@@ -107,6 +107,20 @@ const MIGRATIONS: { id: string; sql: string }[] = [
           END $$;
           CREATE UNIQUE INDEX IF NOT EXISTS flow_ticket_ext_ref ON flow_ticket(ext_ref);`,
   },
+  {
+    // Paid gate: a Cloudbeds ticket is only 'paid' once Cloudbeds shows the reservation fully paid.
+    // Tickets imported earlier while the reservation was not yet confirmed (never emailed, nobody admitted)
+    // go back to 'pending' (they keep their spot); the next sync confirms payment and emails them.
+    id: "2026-12-12-cloudbeds-paid-gate",
+    sql: `INSERT INTO flow_event (ticket_id, kind, detail)
+            SELECT t.id, 'cb_pending', 'Waiting for full payment in Cloudbeds (paid check added)' FROM flow_ticket t
+            WHERE t.source='cloudbeds' AND t.status='paid' AND t.emailed_at IS NULL AND t.admitted_total=0 AND t.inside=0
+              AND EXISTS (SELECT 1 FROM flow_event e WHERE e.ticket_id=t.id AND e.kind='cb_unconfirmed');
+          UPDATE flow_ticket t SET status='pending', paid_at=NULL
+            WHERE t.source='cloudbeds' AND t.status='paid' AND t.emailed_at IS NULL AND t.admitted_total=0 AND t.inside=0
+              AND EXISTS (SELECT 1 FROM flow_event e WHERE e.ticket_id=t.id AND e.kind='cb_unconfirmed');
+          DELETE FROM flow_event WHERE kind='cb_unconfirmed';`,
+  },
 ];
 
 async function migrate() {

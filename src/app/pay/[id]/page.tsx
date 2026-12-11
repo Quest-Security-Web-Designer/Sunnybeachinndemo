@@ -8,6 +8,9 @@ import { PASSES, money, quote, price, usd, jmdTotal } from "@/lib/passes";
 export const dynamic = "force-dynamic";
 
 export default async function Pay({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ declined?: string; full?: string; closed?: string; cancelled?: string; checked?: string }> }) {
+  // Our own checkout is retired (guests pay on the hotel's Cloudbeds booking engine). The simulator
+  // stays available for local testing only.
+  if (process.env.ALLOW_SIMULATOR?.trim() !== "1") notFound();
   const { id } = await params;
   const sp = await searchParams;
   if (!/^[A-Za-z0-9_-]{22}$/.test(id)) notFound();

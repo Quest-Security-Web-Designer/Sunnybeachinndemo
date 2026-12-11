@@ -1,31 +1,21 @@
 import "./globals.css";
-import Link from "next/link";
 import type { Metadata, Viewport } from "next";
 
 export const metadata: Metadata = {
-  title: "Sunny Beach Inn — Beach Pass Flow (demo)",
-  description: "Concept demo: buy a beach pass, pay by card, scan in at the gate, redeem inclusions.",
-  robots: { index: false },
+  title: "Beach passes | Sunny Beach Inn",
+  description: "Book a beach pass at Sunny Beach Inn, Cutlass Bay, Ocho Rios, Jamaica.",
 };
-export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#0e7c86" };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#123B4A" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en-JM">
-      <body>
-        {!process.env.STRIPE_SECRET_KEY && <div className="demo">CONCEPT DEMO · payments are simulated until Stripe is connected</div>}
-        <header className="top">
-          <Link href="/" className="brand">Sunny Beach Inn<small>Cutlass Bay · Ocho Rios</small></Link>
-          <nav style={{ display: "flex", gap: "1rem", fontSize: ".9rem" }}>
-            <Link href="/">Buy a pass</Link>
-            <a href="/staff" target="sbi-staff">Staff</a>
-            <a href="/kitchen" target="sbi-kitchen">Kitchen</a>
-            <a href="/admin" target="sbi-admin">Admin</a>
-          </nav>
-        </header>
-        {children}
-        <footer>Sunny Beach Inn · Cutlass Bay, Shaw Park Beach Road, Ocho Rios, Jamaica</footer>
-      </body>
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Instrument+Sans:wght@400..700&display=swap" />
+      </head>
+      <body>{children}</body>
     </html>
   );
 }

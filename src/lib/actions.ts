@@ -1,14 +1,14 @@
 "use server";
 import { randomBytes } from "crypto";
-import { redirect } from "next/navigation";
-import { siteUrl } from "./site";
-import { createCheckout, stripeEnabled } from "./stripe";
+import { notFound, redirect } from "next/navigation";
+import { stripeEnabled } from "./stripe";
 import { confirmPayment } from "./payments";
 import { emailEnabled, scheduleTicketEmail, sendTicketEmail } from "./email";
-import { q, tx, newRef, TICKET_COLS, type Ticket, type ItemRow } from "./db";
+import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
 import type { PoolClient } from "pg";
-import { quote, todayJM, ITEMS, jmdSum, PASSES, type PassKey } from "./passes";
-import { closedForToday, getCapacity, taken, onBeach, phaseFor, cbHold } from "./capacity";
+import { todayJM, ITEMS, PASSES, booking, MAX_PEOPLE, type PassKey } from "./passes";
+import { closedForToday, getCapacity, taken, onBeach, phaseFor } from "./capacity";
+import { addDays, engineChoice, engineUrl } from "./booking";
 import { ensureCloudbedsFresh, syncCloudbedsNow } from "./cloudbeds";
 import { revalidatePath } from "next/cache";
 
@@ -23,63 +23,41 @@ const str = (v: FormDataEntryValue | null, max = 120) => String(v ?? "").trim().
 
 const FULLY_BOOKED = "Sorry, this date is fully booked. Please pick another day.";
 
-export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: string; full?: boolean }> {
+export type Handoff = { pass: PassKey; people: number; date: string; url: string; pkg: string; qty: number; total: number; jmd: number };
+export type BookingState = { error?: string; full?: boolean; closed?: boolean; handoff?: Handoff };
+
+const CLOSED_TODAY = "Bookings for today have closed (entry ends at 4 PM). Please pick another day.";
+const BOOK_DAYS = 42;
+
+/**
+ * Patron booking: checks the 4 PM cut-off and capacity on the server, then hands the guest over to the
+ * hotel's Cloudbeds booking engine (which takes the payment). Creates nothing and charges nothing:
+ * tickets come only from the Cloudbeds import, once the reservation is paid.
+ */
+export async function createOrder(_: unknown, fd: FormData): Promise<BookingState> {
   const pass = str(fd.get("pass")) as PassKey;
-  const order = { pass, adults: int(fd.get("adults")), children: int(fd.get("children")) };
-  const qq = quote(order);
-  if (!qq) return { error: "That combination isn't allowed. Check the number of people for this pass." };
+  if (!(pass in PASSES)) return { error: "Please choose a pass." };
+  const b = booking(pass, int(fd.get("people")));
+  if (!b) return { error: pass === "family" ? "The family pass is for 3 or 4 people." : `Choose between 1 and ${MAX_PEOPLE} people.` };
   const date = str(fd.get("date"), 10);
   const today = todayJM();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today) return { error: "Pick today or a future date." };
-  if (await closedForToday(date)) return { error: "Bookings for today closed at 4 PM (the beach closes at 5 PM). Please pick another day." };
-  const name = str(fd.get("name"));
-  const phone = str(fd.get("phone"), 30);
-  const email = str(fd.get("email"));
-  if (name.length < 2 || phone.length < 7 || !/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter your name, phone and a valid email." };
-
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date >= addDays(today, BOOK_DAYS)) return { error: "Please pick a date in the next six weeks." };
+  if (await closedForToday(date)) return { error: CLOSED_TODAY, closed: true };
   await ensureCloudbedsFresh(); // pick up recent Cloudbeds sales first (max ~4 s, never throws)
-  const id = randomBytes(16).toString("base64url");
-  const ref = newRef();
-  const full = await tx(async (c) => {
-    await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [date]);
-    const cap = await getCapacity(c);
-    const t = await taken(date, c);
-    // Keep back what Cloudbeds could still sell for this day (0 when Cloudbeds is off).
-    if (t + qq.people + (await cbHold(date, c)) > cap) return true;
-    await c.query(
-      `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, visit_date, name, phone, email, total, currency, jmd_display)
-       VALUES ($1,$11,$2,$3,$4,$5,$6,$7,$8,$9,$10,'usd',$12)`,
-      [id, pass, order.adults, order.children, qq.people, date, name, phone, email, qq.total, ref, jmdSum(qq.lineItems)],
-    );
-    for (const [item, qty] of Object.entries(qq.items)) {
-      await c.query(`INSERT INTO flow_item (ticket_id, item, qty) VALUES ($1,$2,$3)`, [id, item, qty]);
-    }
-    await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'order',$2)`, [id, qq.lines.join("; ")]);
-    return false;
-  });
   // Patrons never see capacity numbers: same message whether the day is full or just can't fit this group.
-  if (full) return { error: FULLY_BOOKED, full: true };
-  if (!stripeEnabled()) redirect(`/pay/${id}`);
-
-  const baseUrl = await siteUrl();
-  let url: string | null = null;
-  try {
-    const sess = await createCheckout({ ticketId: id, ref, email, lineItems: qq.lineItems, baseUrl, description: `Sunny Beach Inn ${PASSES[pass].name} · ${date} · ${ref}` });
-    await q(`UPDATE flow_ticket SET stripe_session=$2, pay_url=$3 WHERE id=$1`, [id, sess.id, sess.url]);
-    url = sess.url;
-  } catch (e) {
-    await q(`UPDATE flow_ticket SET status='declined' WHERE id=$1 AND status='pending'`, [id]);
-    await q(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined',$2)`, [id, `Could not start checkout: ${(e as Error).message}`.slice(0, 300)]);
-    return { error: "We couldn't open the secure payment page. Nothing was charged. Please try again in a moment." };
-  }
-  if (!url) return { error: "We couldn't open the secure payment page. Nothing was charged." };
-  redirect(url);
+  if ((await taken(date)) + b.people > (await getCapacity())) return { error: FULLY_BOOKED, full: true };
+  const c = engineChoice(pass, b.people);
+  return { handoff: { pass, people: b.people, date, url: engineUrl(date), pkg: c.pkg, qty: c.qty, total: b.total, jmd: b.jmd } };
 }
+
+/** The payment simulator is for local testing only: off unless ALLOW_SIMULATOR=1. */
+export async function simulatorAllowed() { return process.env.ALLOW_SIMULATOR?.trim() === "1"; }
 
 export async function simApprove(fd: FormData) { return simResult(fd, true); }
 export async function simDecline(fd: FormData) { return simResult(fd, false); }
 
 async function simResult(fd: FormData, approve: boolean) {
+  if (!(await simulatorAllowed())) notFound();
   const id = str(fd.get("id"), 40);
   if (stripeEnabled()) redirect(`/pay/${id}`); // real payments are on: the simulator must never issue tickets
   const ref = "pi_sim_" + randomBytes(6).toString("hex");
@@ -92,7 +70,7 @@ async function simResult(fd: FormData, approve: boolean) {
       const [tk] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d, people FROM flow_ticket WHERE id=$1`, [id])).rows;
       await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [tk.d]);
       if (await closedForToday(tk.d, c)) { approve = false; why = "closed"; }
-      else if ((await taken(tk.d, c, id)) + tk.people + (await cbHold(tk.d, c)) > (await getCapacity(c))) { approve = false; why = "full"; }
+      else if ((await taken(tk.d, c, id)) + tk.people > (await getCapacity(c))) { approve = false; why = "full"; }
     }
     if (approve) {
       await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1`, [id, ref]);
@@ -151,7 +129,8 @@ async function view(id: string, message?: string, tone?: ScanView["tone"]): Prom
   let auto: string;
   let autoTone: ScanView["tone"];
   const today = todayJM();
-  if (t.status !== "paid") { auto = "NOT PAID — do not admit."; autoTone = "red"; }
+  if (t.status === "pending" && t.source === "cloudbeds") { auto = "NOT PAID YET — Cloudbeds still shows money owing on this booking. Do not admit until it is paid in Cloudbeds."; autoTone = "red"; }
+  else if (t.status !== "paid") { auto = "NOT PAID — do not admit."; autoTone = "red"; }
   else if (t.visit_date !== today) { auto = `WRONG DAY — ticket is for ${t.visit_date}.`; autoTone = "red"; }
   else if (t.admitted_total >= t.people) { auto = t.inside ? `VALID TICKET — all ${t.people} already checked in (${t.inside} on the beach).` : `TICKET USED — all ${t.people} have entered and left. Do not admit.`; autoTone = t.inside ? "green" : "amber"; }
   else { auto = `VALID — ${t.people - t.admitted_total} of ${t.people} can enter.`; autoTone = "green"; }
@@ -208,7 +187,7 @@ export async function gateMove(rawId: string, dir: "in" | "out", n: number): Pro
 
 async function spotsMsg(c: PoolClient, today: string) {
   const cap = await getCapacity(c);
-  const open = Math.max(0, cap - (await taken(today, c)) - (await cbHold(today, c)));
+  const open = Math.max(0, cap - (await taken(today, c)));
   const closed = await closedForToday(today, c);
   return closed ? `${await onBeach(today, c)} still on the beach.` : `${open} of ${cap} spots now available.`;
 }
