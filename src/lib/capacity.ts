@@ -71,7 +71,7 @@ export async function onBeach(date: string, c: Runner = null): Promise<number> {
  * Patron-facing availability for the date picker: yes/no per day, never a number.
  * A day is unavailable when it can't fit the group (or today's 4 PM cut-off has passed).
  */
-export async function availability(from: string, days: number, people: number): Promise<{ date: string; available: boolean }[]> {
+export async function availability(from: string, days: number, people: number): Promise<{ date: string; available: boolean; closed?: true }[]> {
   const cap = await getCapacity();
   const rows = await q<{ d: string; n: number }>(
     `WITH held AS (
@@ -86,12 +86,12 @@ export async function availability(from: string, days: number, people: number): 
      FROM held h LEFT JOIN gone g USING (visit_date)`, [from, days]);
   const takenBy = new Map(rows.map((r) => [r.d, r.n]));
   const todayClosed = await closedForToday(todayJM());
-  const out: { date: string; available: boolean }[] = [];
+  const out: { date: string; available: boolean; closed?: true }[] = [];
   const start = new Date(from + "T12:00:00Z");
   for (let i = 0; i < days; i++) {
     const date = new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10);
     const closed = date === todayJM() && todayClosed;
-    out.push({ date, available: !closed && (takenBy.get(date) ?? 0) + people <= cap });
+    out.push(closed ? { date, available: false, closed: true } : { date, available: (takenBy.get(date) ?? 0) + people <= cap });
   }
   return out;
 }

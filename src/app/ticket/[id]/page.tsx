@@ -54,7 +54,7 @@ export default async function TicketPage({ params, searchParams }: { params: Pro
             <tbody>{items.map((i) => <tr key={i.item}><td>{ITEMS[i.item] ?? i.item}</td><td>{i.qty}</td><td>{i.used}</td></tr>)}</tbody>
           </table>
         ) : (
-          <p className="none">Entry only. Food, drinks and chairs can be bought on the day.</p>
+          <p className="none">Entry only. Food and drinks can be bought on the day.</p>
         )}
         <div className="notice">Show this QR code (or tell staff your code <b>{t.ref}</b>) at the entrance. No outside food or drinks. Entry closes at 4 PM; the beach closes at 5 PM.</div>
         <p className="muted" style={{ fontSize: ".85rem" }}>Show this QR at the gate. Staff scan the same QR when they hand over your inclusions. Anything extra is paid on the day.</p>

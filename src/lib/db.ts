@@ -68,11 +68,22 @@ CREATE TABLE IF NOT EXISTS flow_exit (
  */
 const MIGRATIONS: { id: string; sql: string }[] = [
   {
-    // Mrs Dibbs: no chair rentals/add-ons. Drops the paid extra-chair column and its redeemable items.
-    // Chairs included in the Day Pass / Family pass ('chair' items) are part of the package and stay.
-    id: "2026-12-11-remove-extra-chairs",
-    sql: `DELETE FROM flow_item WHERE item = 'extra_chair';
-          ALTER TABLE flow_ticket DROP COLUMN IF EXISTS extra_chairs;`,
+    // Mrs Dibbs: no chair rentals/add-ons. Chairs included in the Day Pass / Family pass stay.
+    // Guests who already PAID for an extra chair keep it (their flow_item row stays redeemable).
+    // Unpaid orders that included one are cancelled (never charged) so totals always match line items.
+    // Then the extra_chairs column goes.
+    id: "2026-12-11-remove-extra-chairs-v2",
+    sql: `DO $$ BEGIN
+            IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='flow_ticket' AND column_name='extra_chairs') THEN
+              INSERT INTO flow_event (ticket_id, kind, detail)
+                SELECT id, 'declined', 'Cancelled before payment: chair add-on discontinued' FROM flow_ticket
+                WHERE status='pending' AND extra_chairs > 0;
+              UPDATE flow_ticket SET status='declined' WHERE status='pending' AND extra_chairs > 0;
+              DELETE FROM flow_item i USING flow_ticket t
+                WHERE i.ticket_id = t.id AND i.item = 'extra_chair' AND t.status <> 'paid';
+              ALTER TABLE flow_ticket DROP COLUMN extra_chairs;
+            END IF;
+          END $$;`,
   },
 ];
 

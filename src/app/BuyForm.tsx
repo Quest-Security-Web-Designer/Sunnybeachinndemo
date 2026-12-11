@@ -3,7 +3,7 @@ import { useActionState, useEffect, useState } from "react";
 import { createOrder } from "@/lib/actions";
 import { PASSES, quote, usd, price, jmdTotal, DAY_PASS, type PassKey } from "@/lib/passes";
 
-type Day = { date: string; available: boolean };
+type Day = { date: string; available: boolean; closed?: true };
 const FULL_MSG = "Sorry, this date is fully booked. Please pick another day.";
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
@@ -15,6 +15,8 @@ export default function BuyForm({ today }: { today: string }) {
   const [children, setChildren] = useState(0);
   const [date, setDate] = useState(today);
   const [days, setDays] = useState<Day[] | null>(null);
+  const [fullDate, setFullDate] = useState<string | null>(null); // the day that filled up during checkout
+  const [touched, setTouched] = useState(false);
   const q = quote({ pass, adults, children });
   const people = q?.people ?? 0;
 
@@ -28,7 +30,7 @@ export default function BuyForm({ today }: { today: string }) {
     return () => { on = false; clearInterval(t); };
   }, [people]);
   useEffect(() => {
-    if (state?.full) { setStep(2); fetch(`/api/availability?people=${people}`, { cache: "no-store" }).then((r) => r.json()).then((j) => setDays(j.days)).catch(() => {}); }
+    if (state?.full) { setStep(2); setFullDate(date); fetch(`/api/availability?people=${people}`, { cache: "no-store" }).then((r) => r.json()).then((j) => setDays(j.days)).catch(() => {}); }
     else if (state?.error) setStep(3);
   }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -37,8 +39,15 @@ export default function BuyForm({ today }: { today: string }) {
     if (p === "family") { setAdults(4); setChildren(0); } else { setAdults(1); setChildren(0); }
     setStep(2);
   };
+  // Until the guest picks a day themselves, start on the first day that's open for their group.
+  useEffect(() => {
+    if (!days || touched) return;
+    const first = days.find((d) => d.available);
+    if (first && first.date !== date) setDate(first.date);
+  }, [days, touched]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (d: string) => { setTouched(true); setDate(d); };
   const picked = days?.find((d) => d.date === date);
-  const noRoom = !!picked && !picked.available;
+  const noRoom = (!!picked && !picked.available) || fullDate === date;
 
   return (
     <form action={action}>
@@ -78,7 +87,7 @@ export default function BuyForm({ today }: { today: string }) {
           <h2>{PASSES[pass].name}</h2>
           <div className="muted">{PASSES[pass].price}</div>
           <div className="f" id="date-label">Which day?</div>
-          <DatePicker days={days} value={date} onPick={setDate} />
+          <DatePicker days={days} value={date} onPick={pick} />
 
           {pass === "entry" && (
             <div className="row">
@@ -98,7 +107,7 @@ export default function BuyForm({ today }: { today: string }) {
               <p className="muted" style={{ fontSize: ".85rem" }}>Family pass covers 3 or 4 people with 2 beach chairs.</p></>
           )}
 
-          {(noRoom || state?.full) && <p className="err" role="alert">{FULL_MSG}</p>}
+          {noRoom && <p className="err" role="alert">{picked?.closed ? "Bookings for today have closed (entry ends at 4 PM). Please pick another day." : FULL_MSG}</p>}
           {q && <div className="total">{usd(q.total)} <small className="muted" style={{ fontSize: "1rem" }}>({jmdTotal(q.lineItems)})</small></div>}
           <div className="big" style={{ marginTop: ".8rem" }}>
             <button type="button" className="btn ghost" onClick={() => setStep(1)}>Back</button>
@@ -150,8 +159,8 @@ function DatePicker({ days, value, onPick }: { days: Day[] | null; value: string
         return (
           <button key={d.date} type="button" disabled={!d.available}
             className={"cal-d" + (d.date === value ? " on" : "")}
-            aria-pressed={d.date === value} aria-label={label + (d.available ? "" : ", fully booked")}
-            title={d.available ? label : "Fully booked"}
+            aria-pressed={d.date === value} aria-label={label + (d.available ? "" : d.closed ? ", closed" : ", fully booked")}
+            title={d.available ? label : d.closed ? "Closed" : "Fully booked"}
             onClick={() => onPick(d.date)}>
             {dt.getUTCDate() === 1 || d === days[0] ? <small>{dt.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })}</small> : null}
             {dt.getUTCDate()}

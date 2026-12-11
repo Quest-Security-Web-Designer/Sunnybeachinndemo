@@ -5,6 +5,8 @@ export const ITEMS: Record<string, string> = {
   umbrella: "Umbrella",
   small_plate: "Small plate",
   drink: "Drink",
+  // Legacy only: chair add-on is discontinued; kept so guests who already paid can still collect it.
+  extra_chair: "Extra chair (already paid)",
 };
 
 /** Prices are charged in USD, stored in cents. */
@@ -32,7 +34,7 @@ export const money = (total: number, currency: string, jmd?: number | null) => (
 export const PASSES: Record<PassKey, { name: string; blurb: string; price: string; includes: string[] }> = {
   entry: {
     name: "Beach Entry",
-    blurb: "Entry to the beach only. Food, drinks and chairs are paid on the day.",
+    blurb: "Entry to the beach only. Food and drinks are paid on the day.",
     price: `${price(ADULT_ENTRY)} adult · ${price(CHILD_ENTRY)} child`,
     includes: [],
   },

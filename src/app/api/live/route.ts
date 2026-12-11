@@ -3,8 +3,7 @@ import { live } from "@/lib/capacity";
 import { todayJM } from "@/lib/passes";
 
 export const dynamic = "force-dynamic";
-export async function GET(req: Request) {
-  const d = new URL(req.url).searchParams.get("date") ?? "";
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : todayJM();
-  return NextResponse.json(await live(date), { headers: { "cache-control": "no-store" } });
+/** Staff/admin live tracker: today only. (Patrons use /api/availability, which never returns numbers.) */
+export async function GET() {
+  return NextResponse.json(await live(todayJM()), { headers: { "cache-control": "no-store" } });
 }
