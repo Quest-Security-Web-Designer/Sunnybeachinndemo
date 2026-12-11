@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { Pool, type PoolClient } from "pg";
 
 const g = globalThis as unknown as { __pool?: Pool; __schema?: Promise<void> };
@@ -26,7 +27,10 @@ CREATE TABLE IF NOT EXISTS flow_ticket (
   inside int NOT NULL DEFAULT 0 CHECK (inside >= 0 AND inside <= people),
   admitted_total int NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
-  paid_at timestamptz
+  paid_at timestamptz,
+  emailed_at timestamptz,
+  source text NOT NULL DEFAULT 'site',
+  ext_ref text
 );
 CREATE TABLE IF NOT EXISTS flow_item (
   ticket_id text NOT NULL REFERENCES flow_ticket(id),
@@ -84,6 +88,24 @@ const MIGRATIONS: { id: string; sql: string }[] = [
               ALTER TABLE flow_ticket DROP COLUMN extra_chairs;
             END IF;
           END $$;`,
+  },
+  {
+    // Receipt emails: set when a ticket's receipt + QR email is claimed/sent (exactly-once guard).
+    id: "2026-12-11-ticket-emailed-at",
+    sql: `ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS emailed_at timestamptz;`,
+  },
+  {
+    // Cloudbeds Day Pass import: where a ticket was sold, and the Cloudbeds room line it came from
+    // ('<reservationID>:<n>'), unique so a re-run of the import can never create a second ticket.
+    id: "2026-12-11-cloudbeds-import",
+    sql: `ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'site';
+          ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS ext_ref text;
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='flow_ticket_source_check') THEN
+              ALTER TABLE flow_ticket ADD CONSTRAINT flow_ticket_source_check CHECK (source IN ('site','cloudbeds'));
+            END IF;
+          END $$;
+          CREATE UNIQUE INDEX IF NOT EXISTS flow_ticket_ext_ref ON flow_ticket(ext_ref);`,
   },
 ];
 
@@ -164,7 +186,14 @@ export type Ticket = {
   ref: string;
   created_at: Date;
   paid_at: Date | null;
+  emailed_at: Date | null;
+  source: "site" | "cloudbeds";
+  ext_ref: string | null;
 };
 export type ItemRow = { ticket_id: string; item: string; qty: number; used: number };
 
-export const TICKET_COLS = `id, pass, adults, children, people, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, currency, jmd_display, stripe_session, pay_url, inside, admitted_total, left_total, ref, created_at, paid_at`;
+export const TICKET_COLS = `id, pass, adults, children, people, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, currency, jmd_display, stripe_session, pay_url, inside, admitted_total, left_total, ref, created_at, paid_at, emailed_at, source, ext_ref`;
+
+const ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+/** 6-letter code printed under the QR (staff can type it at the gate). */
+export function newRef() { const b = randomBytes(6); let r = ""; for (const x of b) r += ALPHA[x % ALPHA.length]; return r; }

@@ -1,10 +1,12 @@
 import Scanner from "./Scanner";
 import LiveTracker from "../LiveTracker";
 import ExitControls from "./ExitControls";
+import { ensureCloudbedsFresh } from "@/lib/cloudbeds";
 
 export const dynamic = "force-dynamic";
 
-export default function Staff() {
+export default async function Staff() {
+  await ensureCloudbedsFresh(); // so Cloudbeds guests can be found at the gate (max ~4 s)
   return (
     <main className="wrap" style={{ maxWidth: 640 }}>
       <h1>Gate &amp; beach staff</h1>

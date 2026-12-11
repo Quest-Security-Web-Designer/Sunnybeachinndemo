@@ -46,6 +46,43 @@ export async function getCapacity(c: Runner = null): Promise<number> {
   return Number.isInteger(n) && n > 0 ? n : 200;
 }
 
+/* ---------- Cloudbeds hold-back ----------
+ * The Day Pass is also sold on Cloudbeds (17 units, at most 10 of them Family). Cloudbeds doesn't know
+ * about our sales, so our own site keeps back the worst case Cloudbeds could still sell for a day.
+ * Imported Cloudbeds tickets are already in taken(); the hold covers what Cloudbeds hasn't sold yet.
+ */
+export type CbSettings = { configured: boolean; enabled: boolean; active: boolean; units: number; familyUnits: number; unitPeople: number };
+const intSetting = (v: string | null, dflt: number) => { const n = Number(v); return v !== null && Number.isInteger(n) && n >= 0 && n <= 1000 ? n : dflt; };
+export async function cbSettings(c: Runner = null): Promise<CbSettings> {
+  const rows = await run<{ key: string; value: string }>(c, `SELECT key, value FROM flow_setting WHERE key IN ('cb_enabled','cb_units','cb_family_units','cb_unit_people')`, []);
+  const v = (k: string) => rows.find((r) => r.key === k)?.value ?? null;
+  const configured = !!process.env.CLOUDBEDS_API_KEY?.trim();
+  const enabled = v("cb_enabled") !== "0";
+  // The hold applies whenever it is switched on, key or no key: Cloudbeds sells Day Pass units either way
+  // (without the key nothing is imported, so the full worst case stays held).
+  return { configured, enabled, active: enabled, units: intSetting(v("cb_units"), 17), familyUnits: intSetting(v("cb_family_units"), 10), unitPeople: Math.min(4, Math.max(1, intSetting(v("cb_unit_people"), 1))) };
+}
+/** Worst-case additional people Cloudbeds could still sell: each Family unit admits up to 4, any other unit `unitPeople` (default 1). */
+export function holdFrom(s: Pick<CbSettings, "active" | "units" | "familyUnits"> & { unitPeople?: number }, unitsBooked: number, familyBooked: number): number {
+  if (!s.active) return 0;
+  const u = Math.max(0, s.units - unitsBooked);
+  const f = Math.min(Math.max(0, s.familyUnits - familyBooked), u);
+  return f * 4 + (u - f) * (s.unitPeople ?? 1);
+}
+/** Paid Cloudbeds tickets for a date: units (one ticket per Cloudbeds room line), Family units, people. */
+export async function cbBooked(date: string, c: Runner = null): Promise<{ units: number; family: number; people: number }> {
+  const [r] = await run<{ units: number; family: number; people: number }>(c,
+    `SELECT COUNT(*)::int units, COUNT(*) FILTER (WHERE pass='family')::int family, COALESCE(SUM(people),0)::int people
+     FROM flow_ticket WHERE visit_date=$1 AND status='paid' AND source='cloudbeds'`, [date]);
+  return r;
+}
+export async function cbHold(date: string, c: Runner = null): Promise<number> {
+  const s = await cbSettings(c);
+  if (!s.active) return 0;
+  const b = await cbBooked(date, c);
+  return holdFrom(s, b.units, b.family);
+}
+
 /** People counted out at the exit without scanning a code. */
 export async function quickExits(date: string, c: Runner = null): Promise<number> {
   const [r] = await run<{ n: number }>(c, `SELECT COALESCE(SUM(n),0)::int AS n FROM flow_exit WHERE visit_date=$1`, [date]);
@@ -85,13 +122,19 @@ export async function availability(from: string, days: number, people: number): 
      SELECT to_char(h.visit_date,'YYYY-MM-DD') d, GREATEST(0, h.n - COALESCE(g.n,0))::int n
      FROM held h LEFT JOIN gone g USING (visit_date)`, [from, days]);
   const takenBy = new Map(rows.map((r) => [r.d, r.n]));
+  const cb = await cbSettings();
+  const cbRows = cb.active ? await q<{ d: string; units: number; family: number }>(
+    `SELECT to_char(visit_date,'YYYY-MM-DD') d, COUNT(*)::int units, COUNT(*) FILTER (WHERE pass='family')::int family FROM flow_ticket
+     WHERE visit_date >= $1::date AND visit_date < $1::date + $2::int AND status='paid' AND source='cloudbeds' GROUP BY visit_date`, [from, days]) : [];
+  const cbBy = new Map(cbRows.map((r) => [r.d, r]));
+  const holdFor = (d: string) => holdFrom(cb, cbBy.get(d)?.units ?? 0, cbBy.get(d)?.family ?? 0);
   const todayClosed = await closedForToday(todayJM());
   const out: { date: string; available: boolean; closed?: true }[] = [];
   const start = new Date(from + "T12:00:00Z");
   for (let i = 0; i < days; i++) {
     const date = new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10);
     const closed = date === todayJM() && todayClosed;
-    out.push(closed ? { date, available: false, closed: true } : { date, available: (takenBy.get(date) ?? 0) + people <= cap });
+    out.push(closed ? { date, available: false, closed: true } : { date, available: (takenBy.get(date) ?? 0) + people + holdFor(date) <= cap });
   }
   return out;
 }
@@ -104,11 +147,16 @@ export async function live(date: string) {
   const t = await taken(date);
   const here = await onBeach(date);
   const p = await phaseFor(date);
+  const cb = await cbSettings();
+  const cbB = await cbBooked(date);
+  const hold = holdFrom(cb, cbB.units, cbB.family);
   return {
     date, capacity, today: todayJM(),
     onBeach: here,
-    left: Math.max(0, r.arrived - here), // everyone who came in and isn't counted on the beach arrived: r.arrived, booked: r.booked,
-    spotsLeft: Math.min(capacity, Math.max(0, capacity - t)),
+    left: Math.max(0, r.arrived - here), // everyone who came in and isn't counted on the beach
+    arrived: r.arrived, booked: r.booked,
+    spotsLeft: Math.min(capacity, Math.max(0, capacity - t - hold)),
+    cloudbeds: { on: cb.active, booked: cbB.people, units: cbB.units, hold },
     closed: p.phase !== "open", phase: p.phase, demoTime: p.demo, nowMinutes: p.minutes,
     minsToLastEntry: LAST_ENTRY - p.minutes, minsToClose: BEACH_CLOSE - p.minutes,
   };

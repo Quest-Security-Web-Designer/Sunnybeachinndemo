@@ -30,6 +30,7 @@ input[type=text],input[type=email],input[type=tel],input[type=date],input[type=n
 .total{font-size:1.5rem;font-weight:800}
 .pill{display:inline-block;padding:.15rem .6rem;border-radius:999px;font-size:.78rem;font-weight:700;background:#e6f1f2;color:var(--sea-d)}
 .pill.paid{background:#dff3e7;color:#146c3a}.pill.pending{background:#fff1d6;color:#8a5a00}.pill.declined{background:#fde8e2;color:#9b2c12}
+.pill.cloudbeds{background:#e8e4fb;color:#4b3a9c}
 table{width:100%;border-collapse:collapse;font-size:.92rem}
 th,td{text-align:left;padding:.5rem .4rem;border-bottom:1px solid #e5ecef;vertical-align:top}
 th{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}

@@ -1,5 +1,6 @@
 import { q, tx, TICKET_COLS, type Ticket } from "./db";
 import { getCheckout, stripeEnabled } from "./stripe";
+import { scheduleTicketEmail } from "./email";
 
 /**
  * Ask Stripe whether a pending ticket's checkout was paid. Only marks a ticket paid when the
@@ -17,10 +18,12 @@ export async function confirmPayment(id: string): Promise<Ticket["status"] | nul
   }
   const paid = s.payment_status === "paid" && s.amount_total === t.total && s.currency === "usd" && s.client_reference_id === t.id && t.currency === "usd";
   if (paid) {
-    await tx(async (c) => {
+    const nowPaid = await tx(async (c) => {
       const r = await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1 AND status='pending'`, [id, s.payment_intent ?? s.id]);
       if (r.rowCount) await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Stripe ${s.payment_intent ?? s.id}`]);
+      return !!r.rowCount;
     });
+    if (nowPaid) await scheduleTicketEmail(id); // committed: email the receipt after the response
     return "paid";
   }
   if (s.status === "expired") {

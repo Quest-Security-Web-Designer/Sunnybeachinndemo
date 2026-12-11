@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 type Live = {
   capacity: number; onBeach: number; left: number; arrived: number; booked: number; spotsLeft: number; closed: boolean;
   phase: "open" | "entry_closed" | "beach_closed"; demoTime: boolean; nowMinutes: number; minsToLastEntry: number; minsToClose: number;
+  cloudbeds: { on: boolean; booked: number; units: number; hold: number } | null;
 };
 const hm = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`);
 const clock = (m: number) => `${((Math.floor(m / 60) + 11) % 12) + 1}:${String(m % 60).padStart(2, "0")} ${m >= 720 ? "PM" : "AM"}`;
@@ -38,6 +39,7 @@ export default function LiveTracker({ refreshKey = 0 }: { refreshKey?: number })
       <div className="muted" style={{ fontSize: ".85rem", display: "flex", gap: "1rem", flexWrap: "wrap" }}>
         <span>Arrived today: <b>{d.arrived}</b></span><span>Left: <b>{d.left}</b></span><span>Booked: <b>{d.booked}</b></span>
         <span>Spots open for booking: <b style={{ color: d.spotsLeft && !d.closed ? "var(--green)" : "var(--coral)" }}>{d.closed ? 0 : d.spotsLeft}</b></span>
+        {d.cloudbeds && <span>Cloudbeds: <b>{d.cloudbeds.booked}</b> booked{d.cloudbeds.on ? <> · holding <b>{d.cloudbeds.hold}</b> for Cloudbeds</> : " (hold off)"}</span>}
       </div>
     </div>
   );

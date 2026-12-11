@@ -1,19 +1,19 @@
 "use server";
 import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
-import { headers } from "next/headers";
+import { siteUrl } from "./site";
 import { createCheckout, stripeEnabled } from "./stripe";
 import { confirmPayment } from "./payments";
-import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
+import { emailEnabled, scheduleTicketEmail, sendTicketEmail } from "./email";
+import { q, tx, newRef, TICKET_COLS, type Ticket, type ItemRow } from "./db";
 import type { PoolClient } from "pg";
 import { quote, todayJM, ITEMS, jmdSum, PASSES, type PassKey } from "./passes";
-import { closedForToday, getCapacity, taken, onBeach, phaseFor } from "./capacity";
+import { closedForToday, getCapacity, taken, onBeach, phaseFor, cbHold } from "./capacity";
+import { ensureCloudbedsFresh, syncCloudbedsNow } from "./cloudbeds";
 import { revalidatePath } from "next/cache";
 
 const STAFF = "Security Guard 1";
 const KITCHEN = "Kitchen";
-const ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-function newRef() { const b = randomBytes(6); let r = ""; for (const x of b) r += ALPHA[x % ALPHA.length]; return r; }
 
 const int = (v: FormDataEntryValue | null) => {
   const n = Number(v ?? 0);
@@ -37,13 +37,15 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
   const email = str(fd.get("email"));
   if (name.length < 2 || phone.length < 7 || !/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter your name, phone and a valid email." };
 
+  await ensureCloudbedsFresh(); // pick up recent Cloudbeds sales first (max ~4 s, never throws)
   const id = randomBytes(16).toString("base64url");
   const ref = newRef();
   const full = await tx(async (c) => {
     await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [date]);
     const cap = await getCapacity(c);
     const t = await taken(date, c);
-    if (t + qq.people > cap) return true;
+    // Keep back what Cloudbeds could still sell for this day (0 when Cloudbeds is off).
+    if (t + qq.people + (await cbHold(date, c)) > cap) return true;
     await c.query(
       `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, visit_date, name, phone, email, total, currency, jmd_display)
        VALUES ($1,$11,$2,$3,$4,$5,$6,$7,$8,$9,$10,'usd',$12)`,
@@ -59,10 +61,7 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
   if (full) return { error: FULLY_BOOKED, full: true };
   if (!stripeEnabled()) redirect(`/pay/${id}`);
 
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "";
-  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
-  const baseUrl = process.env.PUBLIC_BASE_URL || `${proto}://${host}`;
+  const baseUrl = await siteUrl();
   let url: string | null = null;
   try {
     const sess = await createCheckout({ ticketId: id, ref, email, lineItems: qq.lineItems, baseUrl, description: `Sunny Beach Inn ${PASSES[pass].name} · ${date} · ${ref}` });
@@ -85,6 +84,7 @@ async function simResult(fd: FormData, approve: boolean) {
   if (stripeEnabled()) redirect(`/pay/${id}`); // real payments are on: the simulator must never issue tickets
   const ref = "pi_sim_" + randomBytes(6).toString("hex");
   let why: "declined" | "full" | "closed" = "declined";
+  let nowPaid = false;
   await tx(async (c) => {
     const [t] = (await c.query(`SELECT status FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
     if (!t || t.status !== "pending") return; // idempotent: only a pending order can change
@@ -92,17 +92,21 @@ async function simResult(fd: FormData, approve: boolean) {
       const [tk] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d, people FROM flow_ticket WHERE id=$1`, [id])).rows;
       await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [tk.d]);
       if (await closedForToday(tk.d, c)) { approve = false; why = "closed"; }
-      else if ((await taken(tk.d, c, id)) + tk.people > (await getCapacity(c))) { approve = false; why = "full"; }
+      else if ((await taken(tk.d, c, id)) + tk.people + (await cbHold(tk.d, c)) > (await getCapacity(c))) { approve = false; why = "full"; }
     }
     if (approve) {
       await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1`, [id, ref]);
       await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Stripe (simulated) ${ref}`]);
+      nowPaid = true;
     } else {
       await c.query(`UPDATE flow_ticket SET status='declined' WHERE id=$1`, [id]);
       const detail = why === "full" ? "Not charged: day filled up during checkout" : why === "closed" ? "Not charged: bookings for that day closed" : "Card declined (simulated Stripe)";
       await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined',$2)`, [id, detail]);
     }
   });
+  // No real payment here, so no email unless explicitly opted in (EMAIL_SIMULATED=1, never on a public site):
+  // otherwise anyone could make the inn email any address for free.
+  if (nowPaid && process.env.EMAIL_SIMULATED?.trim() === "1") await scheduleTicketEmail(id);
   redirect(approve ? `/ticket/${id}` : `/pay/${id}?${why === "declined" ? "declined" : why}=1`);
 }
 
@@ -112,7 +116,9 @@ export type ScanView = {
   ok: boolean;
   message: string;
   tone: "green" | "amber" | "red";
-  ticket?: Pick<Ticket, "id" | "ref" | "pass" | "people" | "adults" | "children" | "name" | "visit_date" | "status" | "inside" | "admitted_total" | "left_total">;
+  ticket?: Pick<Ticket, "id" | "ref" | "pass" | "people" | "adults" | "children" | "name" | "visit_date" | "status" | "inside" | "admitted_total" | "left_total" | "source">;
+  /** Cloudbeds: the reservation number and the codes of the other passes on the same reservation. */
+  cloudbeds?: { reservation: string; others: string[] };
   items?: { item: string; label: string; qty: number; used: number }[];
 };
 
@@ -124,6 +130,13 @@ async function resolve(raw: string): Promise<string | null> {
   const ref = s.toUpperCase().replace(/[\s-]/g, "");
   if (/^[A-Z0-9]{6}$/.test(ref)) {
     const [r] = await q<{ id: string }>(`SELECT id FROM flow_ticket WHERE ref=$1`, [ref]);
+    return r?.id ?? null;
+  }
+  // Cloudbeds reservation number (e.g. 65J0M3AG69): its first pass, today's first.
+  if (/^[A-Z0-9]{8,16}$/.test(ref)) {
+    const [r] = await q<{ id: string }>(
+      `SELECT id FROM flow_ticket WHERE source='cloudbeds' AND upper(split_part(ext_ref, ':', 1))=$1
+       ORDER BY (visit_date=$2::date) DESC, (status='paid') DESC, length(ext_ref), ext_ref LIMIT 1`, [ref, todayJM()]);
     return r?.id ?? null;
   }
   return null;
@@ -142,11 +155,18 @@ async function view(id: string, message?: string, tone?: ScanView["tone"]): Prom
   else if (t.visit_date !== today) { auto = `WRONG DAY — ticket is for ${t.visit_date}.`; autoTone = "red"; }
   else if (t.admitted_total >= t.people) { auto = t.inside ? `VALID TICKET — all ${t.people} already checked in (${t.inside} on the beach).` : `TICKET USED — all ${t.people} have entered and left. Do not admit.`; autoTone = t.inside ? "green" : "amber"; }
   else { auto = `VALID — ${t.people - t.admitted_total} of ${t.people} can enter.`; autoTone = "green"; }
+  let cloudbeds: ScanView["cloudbeds"];
+  if (t.source === "cloudbeds" && t.ext_ref) {
+    const reservation = t.ext_ref.split(":")[0];
+    const others = (await q<{ ref: string }>(`SELECT ref FROM flow_ticket WHERE source='cloudbeds' AND split_part(ext_ref, ':', 1)=$1 AND id<>$2 AND status='paid' ORDER BY length(ext_ref), ext_ref`, [reservation, t.id])).map((r) => r.ref);
+    cloudbeds = { reservation, others };
+  }
   return {
+    cloudbeds,
     ok: t.status === "paid" && t.visit_date === today,
     message: message ?? auto,
     tone: tone ?? autoTone,
-    ticket: { id: t.id, ref: t.ref, pass: t.pass, people: t.people, adults: t.adults, children: t.children, name: t.name, visit_date: t.visit_date, status: t.status, inside: t.inside, admitted_total: t.admitted_total, left_total: t.left_total },
+    ticket: { id: t.id, ref: t.ref, pass: t.pass, people: t.people, adults: t.adults, children: t.children, name: t.name, visit_date: t.visit_date, status: t.status, inside: t.inside, admitted_total: t.admitted_total, left_total: t.left_total, source: t.source },
     items,
   };
 }
@@ -188,7 +208,7 @@ export async function gateMove(rawId: string, dir: "in" | "out", n: number): Pro
 
 async function spotsMsg(c: PoolClient, today: string) {
   const cap = await getCapacity(c);
-  const open = Math.max(0, cap - (await taken(today, c)));
+  const open = Math.max(0, cap - (await taken(today, c)) - (await cbHold(today, c)));
   const closed = await closedForToday(today, c);
   return closed ? `${await onBeach(today, c)} still on the beach.` : `${open} of ${cap} spots now available.`;
 }
@@ -305,4 +325,51 @@ export async function checkPayment(fd: FormData) {
   const st = await confirmPayment(id);
   if (back === "admin") { revalidatePath("/admin"); return; }
   redirect(st === "paid" ? `/ticket/${id}` : `/pay/${id}?checked=1`);
+}
+
+/**
+ * Admin "Resend email": clears the sent mark and sends again. Refused within 2 minutes of the last send, and
+ * after 5 send attempts (sent or failed) for the ticket in the last 24 hours.
+ * NOTE: like every admin action in this demo, there is no sign-in yet; add the admin check here when it exists.
+ */
+export async function resendEmail(fd: FormData) {
+  const id = str(fd.get("id"), 40);
+  if (emailEnabled()) {
+    // One atomic step, so two clicks can't both clear the mark (and an in-flight send isn't cleared).
+    const r = await q(
+      `UPDATE flow_ticket SET emailed_at=NULL WHERE id=$1 AND status='paid'
+         AND (emailed_at IS NULL OR emailed_at < now() - interval '2 minutes')
+         AND NOT EXISTS (SELECT 1 FROM flow_event WHERE ticket_id=$1 AND kind IN ('emailed','email_failed') AND at > now() - interval '2 minutes')
+         AND (SELECT COUNT(*) FROM flow_event WHERE ticket_id=$1 AND kind IN ('emailed','email_failed') AND at > now() - interval '24 hours') < 5
+       RETURNING id`,
+      [id],
+    );
+    if (r.length) await sendTicketEmail(id);
+  }
+  revalidatePath("/admin");
+}
+
+/* ---------- Cloudbeds (admin) ---------- */
+
+/** Admin "Sync Cloudbeds now" (at most once a minute). Result/errors are shown from the stored status. */
+export async function syncCloudbedsAdmin() {
+  await syncCloudbedsNow();
+  revalidatePath("/admin");
+}
+
+/** Admin: Cloudbeds Day Pass units (total and Family) used for the hold-back, and the on/off switch. */
+export async function setCloudbeds(fd: FormData) {
+  const units = Number(fd.get("cb_units"));
+  const fam = Number(fd.get("cb_family_units"));
+  const on = fd.get("cb_enabled") === "1" ? "1" : "0";
+  const per = Number(fd.get("cb_unit_people") ?? 1);
+  const put = (k: string, v: string) => q(`INSERT INTO flow_setting (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [k, v]);
+  if (Number.isInteger(units) && units >= 0 && units <= 200 && Number.isInteger(fam) && fam >= 0 && fam <= units && Number.isInteger(per) && per >= 1 && per <= 4) {
+    await put("cb_units", String(units));
+    await put("cb_family_units", String(fam));
+    await put("cb_unit_people", String(per));
+    await put("cb_enabled", on);
+    await q(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES (NULL, 'setting', $1)`, [`Cloudbeds ${on === "1" ? "on" : "off"} · ${units} Day Pass units, ${fam} Family, ${per} per other unit · Mrs Dibbs`]);
+  }
+  revalidatePath("/admin");
 }

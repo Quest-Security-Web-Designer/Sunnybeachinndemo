@@ -62,7 +62,8 @@ export default function Scanner({ station = "staff" }: { station?: "staff" | "ki
             <div className="card">
               <h2>{PASSES[t.pass].name}</h2>
               <div>{t.name} · {t.people} {t.people === 1 ? "person" : "people"}{t.pass !== "day" && t.children ? ` (${t.adults} adult, ${t.children} child)` : ""}</div>
-              <div className="muted">Code <b>{t.ref}</b> · Date {t.visit_date} · <span className={`pill ${t.status}`}>{t.status}</span></div>
+              <div className="muted">Code <b>{t.ref}</b> · Date {t.visit_date} · <span className={`pill ${t.status}`}>{t.status}</span>{t.source === "cloudbeds" && <> · <span className="pill cloudbeds">Cloudbeds</span></>}</div>
+              {view.cloudbeds && <div className="muted">Cloudbeds reservation <b>{view.cloudbeds.reservation}</b>{view.cloudbeds.others.length > 0 && <> · other passes on it: <b>{view.cloudbeds.others.join(", ")}</b></>}</div>}
               <div className="muted">Entered {t.admitted_total}/{t.people} · On beach {t.inside} · Left {t.left_total}</div>
               {canGate && <div className="notice">No outside food or drinks allowed — check bags at entry.</div>}
 
