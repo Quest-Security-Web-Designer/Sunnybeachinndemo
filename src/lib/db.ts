@@ -50,6 +50,10 @@ ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS left_total int NOT NULL DEFAULT
 UPDATE flow_ticket SET ref = upper(substr(md5(id),1,6)) WHERE ref IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS flow_ticket_ref ON flow_ticket(ref);
 CREATE TABLE IF NOT EXISTS flow_setting (key text PRIMARY KEY, value text NOT NULL);
+ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'jmd';
+ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS jmd_display int;
+ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS stripe_session text;
+ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS pay_url text;
 `;
 
 async function ensureSchema() {
@@ -98,6 +102,10 @@ export type Ticket = {
   total: number;
   status: "pending" | "paid" | "declined";
   lynk_ref: string | null;
+  currency: string;
+  jmd_display: number | null;
+  stripe_session: string | null;
+  pay_url: string | null;
   inside: number;
   admitted_total: number;
   left_total: number;
@@ -107,4 +115,4 @@ export type Ticket = {
 };
 export type ItemRow = { ticket_id: string; item: string; qty: number; used: number };
 
-export const TICKET_COLS = `id, pass, adults, children, people, extra_chairs, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, inside, admitted_total, left_total, ref, created_at, paid_at`;
+export const TICKET_COLS = `id, pass, adults, children, people, extra_chairs, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, currency, jmd_display, stripe_session, pay_url, inside, admitted_total, left_total, ref, created_at, paid_at`;

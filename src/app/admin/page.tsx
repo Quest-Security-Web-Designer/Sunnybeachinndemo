@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { q, TICKET_COLS, type Ticket } from "@/lib/db";
-import { PASSES, ITEMS, jmd, todayJM } from "@/lib/passes";
+import { PASSES, ITEMS, money, usd, todayJM } from "@/lib/passes";
 import { getCapacity } from "@/lib/capacity";
-import { setCapacity } from "@/lib/actions";
+import { setCapacity, checkPayment } from "@/lib/actions";
 import LiveTracker from "../LiveTracker";
 
 export const dynamic = "force-dynamic";
@@ -15,13 +15,13 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const CAPACITY = await getCapacity();
   const tickets = await q<Ticket>(`SELECT ${TICKET_COLS} FROM flow_ticket WHERE visit_date=$1 ORDER BY created_at DESC`, [date]);
   const paid = tickets.filter((t) => t.status === "paid");
-  const revenue = paid.reduce((s, t) => s + t.total, 0);
+  const revenue = paid.filter((t) => t.currency === "usd").reduce((s, t) => s + t.total, 0);
   const people = paid.reduce((s, t) => s + t.people, 0);
   const inside = paid.reduce((s, t) => s + t.inside, 0);
   const arrived = paid.reduce((s, t) => s + Math.min(t.admitted_total, t.people), 0);
   const byPass = (Object.keys(PASSES) as (keyof typeof PASSES)[]).map((k) => {
     const ts = paid.filter((t) => t.pass === k);
-    return { k, n: ts.length, people: ts.reduce((s, t) => s + t.people, 0), total: ts.reduce((s, t) => s + t.total, 0) };
+    return { k, n: ts.length, people: ts.reduce((s, t) => s + t.people, 0), total: ts.filter((t) => t.currency === "usd").reduce((s, t) => s + t.total, 0) };
   });
   const items = await q<{ item: string; qty: string; used: string }>(
     `SELECT i.item, SUM(i.qty) qty, SUM(i.used) used FROM flow_item i JOIN flow_ticket t ON t.id=i.ticket_id WHERE t.visit_date=$1 AND t.status='paid' GROUP BY i.item ORDER BY i.item`, [date]);
@@ -46,7 +46,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         <button className="btn">Save</button><span className="muted" style={{ fontSize: ".85rem" }}>Demo tip: set it low (e.g. 5) to show the beach filling up and a spot reopening when someone leaves.</span>
       </form>
       <div className="grid">
-        <div className="card"><div className="muted">Sales (paid)</div><div className="stat">{jmd(revenue)}</div><small className="muted">{paid.length} tickets via Lynk</small></div>
+        <div className="card"><div className="muted">Sales (paid)</div><div className="stat">{usd(revenue)}</div><small className="muted">{paid.length} paid tickets</small></div>
         <div className="card"><div className="muted">On the beach now</div><div className="stat">{inside}<small> / {CAPACITY}</small></div><small className="muted">{CAPACITY - inside} spaces left</small></div>
         <div className="card"><div className="muted">Arrived / booked</div><div className="stat">{arrived}<small> / {people}</small></div><small className="muted">{people - arrived} still to arrive</small></div>
       </div>
@@ -55,7 +55,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         <div className="card">
           <h2>By pass</h2>
           <table><thead><tr><th>Pass</th><th>Tickets</th><th>People</th><th>Sales</th></tr></thead>
-            <tbody>{byPass.map((b) => <tr key={b.k}><td>{PASSES[b.k].name}</td><td>{b.n}</td><td>{b.people}</td><td>{jmd(b.total)}</td></tr>)}</tbody></table>
+            <tbody>{byPass.map((b) => <tr key={b.k}><td>{PASSES[b.k].name}</td><td>{b.n}</td><td>{b.people}</td><td>{usd(b.total)}</td></tr>)}</tbody></table>
         </div>
         <div className="card">
           <h2>Inclusions handed out</h2>
@@ -78,8 +78,8 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
                   <td>{t.name}<br /><small className="muted">{t.phone} · {t.email}</small></td>
                   <td>{PASSES[t.pass].name}{t.extra_chairs ? ` +${t.extra_chairs} chair` : ""}</td>
                   <td>{t.people}</td>
-                  <td>{jmd(t.total)}<br /><small className="muted">{t.lynk_ref ?? ""}</small></td>
-                  <td><span className={`pill ${t.status}`}>{t.status}</span></td>
+                  <td>{money(t.total, t.currency, t.jmd_display)}<br /><small className="muted">{t.lynk_ref ?? ""}</small></td>
+                  <td><span className={`pill ${t.status}`}>{t.status}</span>{t.status === "pending" && t.stripe_session && <form action={checkPayment}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="back" value="admin" /><button className="btn ghost" style={{ padding: ".2rem .6rem", fontSize: ".75rem", marginTop: ".3rem" }}>Check payment</button></form>}</td>
                   <td>{t.admitted_total}/{t.people} in · {t.left_total} left</td>
                 </tr>
               )) : <tr><td colSpan={7} className="none">No tickets for this day yet.</td></tr>}
@@ -95,7 +95,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
             <thead><tr><th>Time</th><th>What</th><th>Guest</th><th>Detail</th></tr></thead>
             <tbody>
               {events.length ? events.map((e, i) => (
-                <tr key={i}><td>{time(e.at)}</td><td>{({ order: "Order started", paid: "Paid (Lynk)", declined: "Payment declined", in: "Entered", out: "Left (spot reopened)", redeem: "Inclusion given" } as Record<string, string>)[e.kind] ?? e.kind}</td><td>{e.name}</td><td>{e.detail}</td></tr>
+                <tr key={i}><td>{time(e.at)}</td><td>{({ order: "Order started", paid: "Paid", alert: "⚠ Check payment", declined: "Payment declined", in: "Entered", out: "Left (spot reopened)", redeem: "Inclusion given" } as Record<string, string>)[e.kind] ?? e.kind}</td><td>{e.name}</td><td>{e.detail}</td></tr>
               )) : <tr><td colSpan={4} className="none">Nothing yet.</td></tr>}
             </tbody>
           </table>

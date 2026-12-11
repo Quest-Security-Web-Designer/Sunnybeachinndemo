@@ -1,8 +1,11 @@
 "use server";
 import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
+import { createCheckout, stripeEnabled } from "./stripe";
+import { confirmPayment } from "./payments";
 import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
-import { quote, todayJM, ITEMS, type PassKey } from "./passes";
+import { quote, todayJM, ITEMS, jmdSum, PASSES, type PassKey } from "./passes";
 import { closedForToday, getCapacity, taken } from "./capacity";
 import { revalidatePath } from "next/cache";
 
@@ -32,15 +35,16 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
   if (name.length < 2 || phone.length < 7 || !/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter your name, phone and a valid email." };
 
   const id = randomBytes(16).toString("base64url");
+  const ref = newRef();
   const full = await tx(async (c) => {
     await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [date]);
     const cap = await getCapacity(c);
     const t = await taken(date, c);
     if (t + qq.people > cap) return cap - t;
     await c.query(
-      `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, extra_chairs, visit_date, name, phone, email, total)
-       VALUES ($1,$12,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [id, pass, order.adults, order.children, qq.people, order.extraChairs, date, name, phone, email, qq.total, newRef()],
+      `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, extra_chairs, visit_date, name, phone, email, total, currency, jmd_display)
+       VALUES ($1,$12,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'usd',$13)`,
+      [id, pass, order.adults, order.children, qq.people, order.extraChairs, date, name, phone, email, qq.total, ref, jmdSum(qq.lineItems)],
     );
     for (const [item, qty] of Object.entries(qq.items)) {
       await c.query(`INSERT INTO flow_item (ticket_id, item, qty) VALUES ($1,$2,$3)`, [id, item, qty]);
@@ -49,16 +53,33 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
     return null;
   });
   if (full !== null) return { error: full <= 0 ? "Sorry — the beach is fully booked for that day. A spot opens up whenever someone leaves, so check back soon or pick another day." : `Only ${full} spot${full === 1 ? "" : "s"} left for that day.` };
-  redirect(`/pay/${id}`);
+  if (!stripeEnabled()) redirect(`/pay/${id}`);
+
+  const h = await headers();
+  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "";
+  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
+  const baseUrl = process.env.PUBLIC_BASE_URL || `${proto}://${host}`;
+  let url: string | null = null;
+  try {
+    const sess = await createCheckout({ ticketId: id, ref, email, lineItems: qq.lineItems, baseUrl, description: `Sunny Beach Inn ${PASSES[pass].name} · ${date} · ${ref}` });
+    await q(`UPDATE flow_ticket SET stripe_session=$2, pay_url=$3 WHERE id=$1`, [id, sess.id, sess.url]);
+    url = sess.url;
+  } catch (e) {
+    await q(`UPDATE flow_ticket SET status='declined' WHERE id=$1 AND status='pending'`, [id]);
+    await q(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined',$2)`, [id, `Could not start checkout: ${(e as Error).message}`.slice(0, 300)]);
+    return { error: "We couldn't open the secure payment page. Nothing was charged. Please try again in a moment." };
+  }
+  if (!url) return { error: "We couldn't open the secure payment page. Nothing was charged." };
+  redirect(url);
 }
 
 export async function lynkApprove(fd: FormData) { return lynkResult(fd, true); }
 export async function lynkDecline(fd: FormData) { return lynkResult(fd, false); }
 
 async function lynkResult(fd: FormData, approve: boolean) {
-  // eslint-disable-next-line prefer-const
   const id = str(fd.get("id"), 40);
-  const ref = "LYNK-" + randomBytes(4).toString("hex").toUpperCase();
+  if (stripeEnabled()) redirect(`/pay/${id}`); // real payments are on: the simulator must never issue tickets
+  const ref = "SIM-" + randomBytes(4).toString("hex").toUpperCase();
   await tx(async (c) => {
     const [t] = (await c.query(`SELECT status FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
     if (!t || t.status !== "pending") return; // idempotent: only a pending order can change
@@ -69,10 +90,10 @@ async function lynkResult(fd: FormData, approve: boolean) {
     }
     if (approve) {
       await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1`, [id, ref]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Lynk ${ref}`]);
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Simulated ${ref}`]);
     } else {
       await c.query(`UPDATE flow_ticket SET status='declined' WHERE id=$1`, [id]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined','Lynk payment declined')`, [id]);
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined','Simulated payment declined')`, [id]);
     }
   });
   redirect(approve ? `/ticket/${id}` : `/pay/${id}?declined=1`);
@@ -186,4 +207,13 @@ export async function setCapacity(fd: FormData) {
     await q(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES (NULL, 'setting', $1)`, [`Capacity set to ${n} · Mrs Dibbs`]);
   }
   revalidatePath("/admin");
+}
+
+/** "I've paid" / admin "Check payment": one Stripe lookup for a pending ticket. */
+export async function checkPayment(fd: FormData) {
+  const id = str(fd.get("id"), 40);
+  const back = str(fd.get("back"), 20);
+  const st = await confirmPayment(id);
+  if (back === "admin") { revalidatePath("/admin"); return; }
+  redirect(st === "paid" ? `/ticket/${id}` : `/pay/${id}?checked=1`);
 }

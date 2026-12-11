@@ -27,7 +27,7 @@ export async function getCapacity(c: Runner = null): Promise<number> {
 export async function taken(date: string, c: Runner = null, excludeId?: string): Promise<number> {
   const [r] = await run<{ n: number }>(c,
     `SELECT COALESCE(SUM(people - left_total),0)::int AS n FROM flow_ticket
-     WHERE visit_date=$1 AND id <> $2 AND (status='paid' OR (status='pending' AND created_at > now() - interval '15 minutes'))`,
+     WHERE visit_date=$1 AND id <> $2 AND (status='paid' OR (status='pending' AND created_at > now() - interval '35 minutes'))`,
     [date, excludeId ?? ""]);
   return r.n;
 }

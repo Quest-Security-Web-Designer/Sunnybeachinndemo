@@ -1,7 +1,7 @@
 "use client";
 import { useActionState, useEffect, useState } from "react";
 import { createOrder } from "@/lib/actions";
-import { PASSES, quote, jmd, type PassKey } from "@/lib/passes";
+import { PASSES, quote, usd, price, jmdTotal, DAY_PASS, type PassKey } from "@/lib/passes";
 
 type Live = { spotsLeft: number; closed: boolean; capacity: number };
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
@@ -78,22 +78,22 @@ export default function BuyForm({ today }: { today: string }) {
 
           {pass === "entry" && (
             <div className="row">
-              <div><label className="f" htmlFor="ad">Adults (J$2,500)</label>
+              <div><label className="f" htmlFor="ad">Adults ({price(1600)})</label>
                 <select id="ad" value={adults} onChange={(e) => setAdults(Number(e.target.value))}>{range(1, 10).map((n) => <option key={n} value={n}>{n}</option>)}</select></div>
-              <div><label className="f" htmlFor="ch">Children (J$1,500)</label>
+              <div><label className="f" htmlFor="ch">Children ({price(1000)})</label>
                 <select id="ch" value={children} onChange={(e) => setChildren(Number(e.target.value))}>{range(0, 10).map((n) => <option key={n} value={n}>{n}</option>)}</select></div>
             </div>
           )}
           {pass === "day" && (
             <><label className="f" htmlFor="pp">How many Beach Day Passes?</label>
-              <select id="pp" value={adults} onChange={(e) => setAdults(Number(e.target.value))}>{range(1, 10).map((n) => <option key={n} value={n}>{n} {n === 1 ? "person" : "people"} — {jmd(n * 7500)}</option>)}</select></>
+              <select id="pp" value={adults} onChange={(e) => setAdults(Number(e.target.value))}>{range(1, 10).map((n) => <option key={n} value={n}>{n} {n === 1 ? "person" : "people"} — {usd(n * DAY_PASS)} (J${(n * 7500).toLocaleString("en-US")})</option>)}</select></>
           )}
           {pass === "family" && (
             <><label className="f" htmlFor="fp">How many in your group?</label>
               <select id="fp" value={adults} onChange={(e) => setAdults(Number(e.target.value))}><option value={3}>3 people</option><option value={4}>4 people</option></select>
               <p className="muted" style={{ fontSize: ".85rem" }}>Family pass covers 3 or 4 people with 2 beach chairs.</p></>
           )}
-          <label className="f" htmlFor="xc">Extra chairs (J$600 each)</label>
+          <label className="f" htmlFor="xc">Extra chairs ({price(400)} each)</label>
           <select id="xc" value={extraChairs} onChange={(e) => setExtra(Number(e.target.value))}>{range(0, 6).map((n) => <option key={n} value={n}>{n}</option>)}</select>
 
           {live && (
@@ -101,7 +101,7 @@ export default function BuyForm({ today }: { today: string }) {
               {live.closed ? "Bookings for today closed at 4 PM. Please pick another day." : live.spotsLeft === 0 ? "Fully booked for this day. Spots open up when guests leave. Check back soon." : `${live.spotsLeft} spots left for this day`}
             </p>
           )}
-          {q && <div className="total">{jmd(q.total)}</div>}
+          {q && <div className="total">{usd(q.total)} <small className="muted" style={{ fontSize: "1rem" }}>({jmdTotal(q.lineItems)})</small></div>}
           <div className="big" style={{ marginTop: ".8rem" }}>
             <button type="button" className="btn ghost" onClick={() => setStep(1)}>Back</button>
             <button type="button" className="btn sea" disabled={!q || noRoom} onClick={() => setStep(3)}>Continue</button>
@@ -116,7 +116,7 @@ export default function BuyForm({ today }: { today: string }) {
           <div className="notice">
             {q.lines.map((l) => <div key={l}>{l}</div>)}
             <div>Date: <b>{date}</b></div>
-            <div className="total">{jmd(q.total)}</div>
+            <div className="total">{usd(q.total)} <small className="muted" style={{ fontSize: "1rem" }}>({jmdTotal(q.lineItems)})</small></div>
           </div>
           <label className="f" htmlFor="name">Full name</label><input id="name" type="text" name="name" required autoComplete="name" />
           <label className="f" htmlFor="phone">Phone</label><input id="phone" type="tel" name="phone" required autoComplete="tel" placeholder="876…" />
@@ -124,11 +124,12 @@ export default function BuyForm({ today }: { today: string }) {
           <div className="notice" style={{ marginTop: "1rem" }}>
             <b>How entry works:</b> after paying you&apos;ll get a QR code and a short entry code. Show the QR (or tell us the code) at the entrance. The same code is used to collect anything included in your pass.
             <br />No outside food or drinks. Entry closes at 4 PM and the beach closes at 5 PM.
+            <br />Passes are charged in US dollars, are valid only for the date booked, and are non-refundable.
           </div>
           {state?.error && <div className="err" role="alert">{state.error}</div>}
           <div className="big">
             <button type="button" className="btn ghost" onClick={() => setStep(2)}>Back</button>
-            <button className="btn sea" disabled={pending}>{pending ? "Opening Lynk…" : `Pay ${jmd(q.total)} with Lynk`}</button>
+            <button className="btn sea" disabled={pending}>{pending ? "Opening secure payment…" : `Pay ${usd(q.total)} securely`}</button>
           </div>
         </div>
       )}
