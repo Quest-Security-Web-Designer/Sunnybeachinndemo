@@ -3,15 +3,15 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { scan, gateMove, redeem, type ScanView } from "@/lib/actions";
 import { PASSES } from "@/lib/passes";
 
-export default function Scanner({ role }: { role: "gate" | "service" | "admin" }) {
+export default function Scanner() {
   const [code, setCode] = useState("");
   const [view, setView] = useState<ScanView | null>(null);
   const [n, setN] = useState(1);
   const [camera, setCamera] = useState(false);
   const [pending, start] = useTransition();
   const scannerRef = useRef<{ stop: () => Promise<void> } | null>(null);
-  const canGate = role === "gate" || role === "admin";
-  const canServe = role === "service" || role === "admin";
+  const canGate = true;
+  const canServe = true;
 
   const run = (fn: () => Promise<ScanView>) => start(async () => setView(await fn()));
   const doScan = (raw: string) => { setCode(raw); setN(1); run(() => scan(raw)); };

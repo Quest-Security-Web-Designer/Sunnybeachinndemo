@@ -15,11 +15,11 @@ Anything else the guest wants is paid on the day. No credits.
 ## Demo script
 1. `/` — choose a pass, people, date → **Pay with Lynk** (simulated: Approve / Decline).
 2. Approve → ticket page with the QR and what's on it.
-3. `/staff/login` as **Gate** (`gate2026`) → scan/paste the QR → **Check in** (can't admit more than the ticket covers, can't pass 200 on site, wrong day / unpaid refused) and **Record leaving** (security logs exits for capacity).
-4. Sign in as **Service** (`serve2026`) → scan the same QR → **Give chair / umbrella / small plate / drink** — each can only be given as many times as was paid for; guest must be checked in.
-5. Sign in as **Admin** (`dibbs2026`) → sales, people on the beach vs 200, arrivals, inclusions used/owed, every ticket and an activity log.
+3. `/staff` (signed in as Security Guard 1, no password) → scan/paste the QR → **Check in** (can't admit more than the ticket covers, can't pass 200 on site, wrong day / unpaid refused) and **Record leaving** (security logs exits for capacity).
+4. Same screen → scan the same QR → **Give chair / umbrella / small plate / drink** — each can only be given as many times as was paid for; guest must be checked in.
+5. `/admin` (signed in as Mrs Dibbs, no password) → sales, people on the beach vs 200, arrivals, inclusions used/owed, every ticket and an activity log.
 
-Passwords can be changed with env vars `GATE_PASSWORD`, `SERVICE_PASSWORD`, `ADMIN_PASSWORD`.
+Logins are switched off for the demo: Staff opens as Security Guard 1, Admin as Mrs Dibbs.
 
 ## Not yet real
 - **Lynk**: the payment page is a stand-in until the Lynk merchant account is approved (needs business TRN + company docs).

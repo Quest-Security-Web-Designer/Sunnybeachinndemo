@@ -1,13 +1,10 @@
 import Link from "next/link";
-import { requireRole } from "@/lib/auth";
-import { logout } from "@/lib/actions";
 import { q, TICKET_COLS, type Ticket } from "@/lib/db";
 import { PASSES, ITEMS, jmd, todayJM, CAPACITY } from "@/lib/passes";
 
 export const dynamic = "force-dynamic";
 
 export default async function Admin({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
-  await requireRole("admin");
   const sp = await searchParams;
   const today = todayJM();
   const date = /^\d{4}-\d{2}-\d{2}$/.test(sp.date ?? "") ? sp.date! : today;
@@ -31,11 +28,11 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   return (
     <main className="wrap">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: ".5rem" }}>
-        <h1>Admin · {date === today ? "Today" : date}</h1>
+        <div><h1 style={{ marginBottom: 0 }}>Admin · {date === today ? "Today" : date}</h1><p className="muted" style={{ marginTop: ".2rem" }}>Signed in as <b>Mrs Dibbs</b></p></div>
         <div style={{ display: "flex", gap: ".5rem", alignItems: "center" }}>
           <form style={{ display: "flex", gap: ".4rem" }}><input type="date" name="date" defaultValue={date} /><button className="btn">Go</button></form>
           <Link className="btn sea" href="/staff">Scanner</Link>
-          <form action={logout}><button className="btn ghost">Sign out</button></form>
+          
         </div>
       </div>
 

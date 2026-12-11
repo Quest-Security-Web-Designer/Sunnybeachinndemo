@@ -1,10 +1,10 @@
 "use server";
 import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
-import { cookies } from "next/headers";
 import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
 import { quote, todayJM, CAPACITY, ITEMS, type PassKey } from "./passes";
-import { checkPassword, makeToken, requireRole, STAFF_COOKIE } from "./auth";
+
+const STAFF = "Security Guard 1";
 
 const int = (v: FormDataEntryValue | null) => {
   const n = Number(v ?? 0);
@@ -60,18 +60,6 @@ async function lynkResult(fd: FormData, approve: boolean) {
   redirect(approve ? `/ticket/${id}` : `/pay/${id}?declined=1`);
 }
 
-export async function login(_: unknown, fd: FormData): Promise<{ error?: string }> {
-  const role = checkPassword(str(fd.get("role")), str(fd.get("password")));
-  if (!role) return { error: "Wrong password." };
-  (await cookies()).set(STAFF_COOKIE, makeToken(role), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 12 * 3600 });
-  redirect(role === "admin" ? "/admin" : "/staff");
-}
-
-export async function logout() {
-  (await cookies()).delete(STAFF_COOKIE);
-  redirect("/staff/login");
-}
-
 /* ---------- Scanning ---------- */
 
 export type ScanView = {
@@ -117,14 +105,12 @@ async function view(id: string, message?: string, tone?: ScanView["tone"]): Prom
 }
 
 export async function scan(raw: string): Promise<ScanView> {
-  await requireRole("gate", "service");
   const id = parseCode(raw);
   if (id.length !== 22) return { ok: false, tone: "red", message: "NOT A VALID TICKET — do not admit.", onSite: await onSite() };
   return view(id);
 }
 
 export async function gateMove(rawId: string, dir: "in" | "out", n: number): Promise<ScanView> {
-  await requireRole("gate");
   const id = parseCode(rawId);
   if (!Number.isInteger(n) || n < 1 || n > 50) return view(id, "Pick how many people.", "red");
   const today = todayJM();
@@ -140,12 +126,12 @@ export async function gateMove(rawId: string, dir: "in" | "out", n: number): Pro
       const [s] = (await c.query(`SELECT COALESCE(SUM(inside),0)::int AS n FROM flow_ticket WHERE visit_date=$1`, [today])).rows;
       if (s.n + n > CAPACITY) return { msg: `BEACH FULL — ${s.n}/${CAPACITY} on site. Wait for people to leave.`, tone: "red" as const };
       await c.query(`UPDATE flow_ticket SET inside = inside + $2, admitted_total = admitted_total + $2 WHERE id=$1`, [id, n]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'in',$2)`, [id, `${n} entered`]);
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'in',$2)`, [id, `${n} entered · ${STAFF}`]);
       return { msg: `ADMITTED ${n}. Welcome!`, tone: "green" as const };
     } else {
       if (n > t.inside) return { msg: `Only ${t.inside} from this ticket are inside.`, tone: "red" as const };
       await c.query(`UPDATE flow_ticket SET inside = inside - $2 WHERE id=$1`, [id, n]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left`]);
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left · ${STAFF}`]);
       return { msg: `${n} LEFT — recorded for capacity.`, tone: "amber" as const };
     }
   });
@@ -153,7 +139,6 @@ export async function gateMove(rawId: string, dir: "in" | "out", n: number): Pro
 }
 
 export async function redeem(rawId: string, item: string): Promise<ScanView> {
-  await requireRole("service");
   const id = parseCode(rawId);
   const today = todayJM();
   const res = await tx(async (c) => {
@@ -163,7 +148,7 @@ export async function redeem(rawId: string, item: string): Promise<ScanView> {
     if (t.inside < 1) return { msg: "Guest hasn't been checked in at the gate.", tone: "red" as const };
     const r = await c.query(`UPDATE flow_item SET used = used + 1 WHERE ticket_id=$1 AND item=$2 AND used < qty RETURNING qty, used`, [id, item]);
     if (!r.rowCount) return { msg: `No ${ITEMS[item] ?? item} left on this ticket — guest pays for extras.`, tone: "red" as const };
-    await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'redeem',$2)`, [id, `${ITEMS[item] ?? item} (${r.rows[0].used}/${r.rows[0].qty})`]);
+    await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'redeem',$2)`, [id, `${ITEMS[item] ?? item} (${r.rows[0].used}/${r.rows[0].qty}) · ${STAFF}`]);
     return { msg: `GIVE 1 ${(ITEMS[item] ?? item).toUpperCase()} (${r.rows[0].used}/${r.rows[0].qty} used)`, tone: "green" as const };
   });
   return view(id, res.msg, res.tone);
