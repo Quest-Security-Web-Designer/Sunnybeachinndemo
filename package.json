@@ -1,51 +1,27 @@
 {
-  "name": "sunny-beach-inn-demo",
-  "version": "0.1.0",
+  "name": "sunny-beach-inn-flow",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate && next build",
+    "build": "next build",
     "start": "next start",
-    "lint": "next lint",
-    "typecheck": "tsc --noEmit",
-    "db:push": "prisma db push",
-    "db:migrate": "prisma migrate deploy",
-    "db:seed": "tsx --conditions=react-server prisma/seed.ts",
-    "test": "node tests/run.mjs",
-    "postinstall": "prisma generate",
-    "test:e2e": "node scripts/e2e-demo.mjs",
-    "vercel-build": "prisma generate && prisma migrate deploy && node scripts/seed-if-empty.mjs && next build"
-  },
-  "prisma": {
-    "seed": "tsx --conditions=react-server prisma/seed.ts"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@fontsource/anton": "^5.3.1",
-    "@fontsource/archivo": "^5.3.1",
-    "@prisma/client": "^6.19.3",
-    "bcryptjs": "^3.0.3",
-    "date-fns": "^4.4.0",
-    "date-fns-tz": "^3.2.0",
-    "html5-qrcode": "^2.3.9",
-    "jose": "^6.3.1",
-    "next": "^15.5.29",
+    "html5-qrcode": "2.3.8",
+    "next": "15.5.9",
+    "pg": "^8.13.1",
     "qrcode": "^1.5.4",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "resend": "^6.43.1",
-    "server-only": "^0.0.1",
-    "zod": "^4.6.7"
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.5",
-    "@types/bcryptjs": "^2.4.6",
-    "@types/node": "^26.6.12",
-    "@types/qrcode": "^1.5.6",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "prisma": "^6.19.3",
-    "tailwindcss": "^4.3.5",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.3"
+    "@types/node": "^22",
+    "@types/pg": "^8.11.10",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5.6.3"
   }
 }

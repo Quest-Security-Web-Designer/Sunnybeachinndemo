@@ -1,0 +1,19 @@
+import BuyForm from "./BuyForm";
+import { todayJM } from "@/lib/passes";
+
+export const dynamic = "force-dynamic";
+
+export default function Home() {
+  return (
+    <>
+      <section className="hero">
+        <h1>Beach Passes</h1>
+        <p>Buy online, pay with Lynk, and get a QR code. Show it at the gate. Your chair, umbrella, plate and drink are on the same QR.</p>
+        <div className="steps"><span>1 · Choose a pass</span><span>2 · Pay with Lynk</span><span>3 · Get your QR</span><span>4 · Scan in at the gate</span></div>
+      </section>
+      <main className="wrap">
+        <BuyForm today={todayJM()} />
+      </main>
+    </>
+  );
+}

@@ -1,113 +1,90 @@
-import type { PassType } from "@prisma/client";
-import type { Settings } from "./settings";
-import { formatHhmm } from "./time";
+export type PassKey = "entry" | "day" | "family";
 
-/** Family Pass is a HARD cap of 4 people (also enforced by a DB CHECK constraint). */
-export const FAMILY_MAX_PEOPLE = 4;
-/** Sanity cap on a single online Beach Entry booking. */
-export const BEACH_MAX_PER_BOOKING = 20;
-/** Admin manual bookings (WhatsApp/email guest lists) may be larger than the online limit. */
-export const MANUAL_MAX_PER_BOOKING = 50;
-
-export const PASS_TYPES: PassType[] = ["FAMILY", "DAY", "BEACH"];
-
-/** Clear, distinct names. "Beach Entry" is entry-only and must never be confused with the Single Day Pass. */
-export const PASS_NAMES: Record<PassType, string> = {
-  FAMILY: "Family Pass",
-  DAY: "Single Day Pass",
-  BEACH: "Beach Entry",
+export type Item = { key: string; label: string };
+export const ITEMS: Record<string, string> = {
+  chair: "Beach chair",
+  umbrella: "Umbrella",
+  small_plate: "Small plate",
+  drink: "Drink",
+  extra_chair: "Extra chair",
 };
 
-export const PASS_SLUGS: Record<PassType, string> = { FAMILY: "family", DAY: "day", BEACH: "beach-entry" };
+export const ADULT_ENTRY = 2500;
+export const CHILD_ENTRY = 1500;
+export const DAY_PASS = 7500;
+export const FAMILY_PASS = 9000;
+export const EXTRA_CHAIR = 600;
+export const CAPACITY = 200;
 
-export function passFromSlug(slug: string | null | undefined): PassType | null {
-  const hit = (Object.entries(PASS_SLUGS) as [PassType, string][]).find(([, s]) => s === slug);
-  return hit ? hit[0] : null;
-}
+export const PASSES: Record<PassKey, { name: string; blurb: string; price: string; includes: string[] }> = {
+  entry: {
+    name: "Beach Entry",
+    blurb: "Entry to the beach only. Food, drinks and chairs are paid on the day.",
+    price: "J$2,500 adult · J$1,500 child",
+    includes: [],
+  },
+  day: {
+    name: "Beach Day Pass",
+    blurb: "Per person: a chair, an umbrella, a small plate and a drink.",
+    price: "J$7,500 per person",
+    includes: ["1 beach chair", "1 umbrella", "1 small plate", "1 drink"],
+  },
+  family: {
+    name: "Beach Family",
+    blurb: "Entry for 3–4 people with 2 beach chairs.",
+    price: "J$9,000 for 3–4 people",
+    includes: ["2 beach chairs"],
+  },
+};
 
-export function passTagline(t: PassType, s: Settings): string {
-  switch (t) {
-    case "FAMILY":
-      return `Up to ${FAMILY_MAX_PEOPLE} people · ${s.familyPassCredits.toLocaleString("en-JM")} shared credits`;
-    case "DAY":
-      return `1 person · ${s.dayPassCredits.toLocaleString("en-JM")} credits`;
-    case "BEACH":
-      return "Entry only · no credits";
+export type Order = {
+  pass: PassKey;
+  adults: number;
+  children: number;
+  extraChairs: number;
+};
+
+/** Server-side pricing. Returns null if the order breaks a rule. */
+export function quote(o: Order): { total: number; people: number; items: Record<string, number>; lines: string[] } | null {
+  const ints = [o.adults, o.children, o.extraChairs];
+  if (ints.some((n) => !Number.isInteger(n) || n < 0 || n > 50)) return null;
+  const items: Record<string, number> = {};
+  const lines: string[] = [];
+  let total = 0;
+  let people = 0;
+  if (o.pass === "entry") {
+    if (o.adults < 1) return null; // a child needs an adult
+    people = o.adults + o.children;
+    total = o.adults * ADULT_ENTRY + o.children * CHILD_ENTRY;
+    lines.push(`${o.adults} × Adult entry @ J$2,500`);
+    if (o.children) lines.push(`${o.children} × Child entry @ J$1,500`);
+  } else if (o.pass === "day") {
+    people = o.adults + o.children;
+    if (people < 1) return null;
+    total = people * DAY_PASS;
+    items.chair = people;
+    items.umbrella = people;
+    items.small_plate = people;
+    items.drink = people;
+    lines.push(`${people} × Beach Day Pass @ J$7,500`);
+  } else if (o.pass === "family") {
+    people = o.adults + o.children;
+    if (people < 3 || people > 4 || o.adults < 1) return null;
+    total = FAMILY_PASS;
+    items.chair = 2;
+    lines.push(`Beach Family (${people} people) @ J$9,000`);
+  } else return null;
+  if (o.extraChairs) {
+    if (o.extraChairs > 10) return null;
+    items.extra_chair = o.extraChairs;
+    total += o.extraChairs * EXTRA_CHAIR;
+    lines.push(`${o.extraChairs} × Extra chair @ J$600`);
   }
+  return { total, people, items, lines };
 }
 
-/**
- * Bullet list of what a pass includes (used on the site, checkout and the email).
- * `credits`: for an existing booking pass booking.creditsJmd, so the list matches what was actually loaded
- * even if the settings have changed since.
- */
-export function passIncludes(t: PassType, s: Settings, credits?: number): string[] {
-  const exp = formatHhmm(s.creditExpiryTime);
-  const common = [
-    "Beach access: private beach with loungers and the pier",
-    "Tiled waterfront terrace, lobby lounge, games room (pool table) and the red-clay tennis court",
-  ];
-  switch (t) {
-    case "FAMILY":
-      return [
-        `Entry for up to ${FAMILY_MAX_PEOPLE} people on your chosen date`,
-        ...common,
-        `${(credits ?? s.familyPassCredits).toLocaleString("en-JM")} credits on ONE shared account and ONE QR code`,
-        "Spend credits at Marhaba, Club Inn Bar and Club Inn Night Club",
-        "Wristbands for each member can be linked at the gate",
-        `Credits expire at ${exp} on the day. Leftover credits are not refunded.`,
-      ];
-    case "DAY":
-      return [
-        "Entry for 1 person on your chosen date",
-        ...common,
-        `${(credits ?? s.dayPassCredits).toLocaleString("en-JM")} credits to spend at Marhaba, Club Inn Bar and Club Inn Night Club`,
-        `Credits expire at ${exp} on the day. Leftover credits are not refunded.`,
-      ];
-    case "BEACH":
-      return [
-        "Entry only on your chosen date (no credits included)",
-        ...common,
-        "Pay at Marhaba and Club Inn by card, Lynk or cash. Credits can be added at any outlet.",
-      ];
-  }
-}
+export const jmd = (n: number) => "J$" + n.toLocaleString("en-US");
 
-export type QuoteInput = { passType: PassType; headcount?: number; adults?: number; children?: number };
-export type Quote = { passType: PassType; headcount: number; adults: number; children: number; amountJmd: number; creditsJmd: number };
-
-function int(n: unknown): number | null {
-  const v = typeof n === "string" && n.trim() !== "" ? Number(n) : n;
-  return typeof v === "number" && Number.isInteger(v) ? v : null;
-}
-
-/** Validate a pass request and compute the price + credits from current settings. Server is the source of truth. */
-export function quotePass(s: Settings, input: QuoteInput, opts: { maxBeach?: number } = {}): { ok: true; quote: Quote } | { ok: false; error: string } {
-  switch (input.passType) {
-    case "FAMILY": {
-      const h = int(input.headcount);
-      if (h === null || h < 1) return { ok: false, error: "Choose how many people (1-4)." };
-      if (h > FAMILY_MAX_PEOPLE) return { ok: false, error: `A Family Pass covers at most ${FAMILY_MAX_PEOPLE} people.` };
-      return { ok: true, quote: { passType: "FAMILY", headcount: h, adults: 0, children: 0, amountJmd: s.familyPassPriceJmd, creditsJmd: s.familyPassCredits } };
-    }
-    case "DAY": {
-      const h = input.headcount === undefined ? 1 : int(input.headcount);
-      if (h !== 1) return { ok: false, error: "A Single Day Pass is for 1 person." };
-      return { ok: true, quote: { passType: "DAY", headcount: 1, adults: 0, children: 0, amountJmd: s.dayPassPriceJmd, creditsJmd: s.dayPassCredits } };
-    }
-    case "BEACH": {
-      const a = int(input.adults ?? 0);
-      const c = int(input.children ?? 0);
-      if (a === null || c === null || a < 0 || c < 0) return { ok: false, error: "Enter the number of people aged 12+ and under 12." };
-      if (a < 1) return { ok: false, error: "At least one person aged 12+ is required." };
-      const max = opts.maxBeach ?? BEACH_MAX_PER_BOOKING;
-      if (a + c > max) return { ok: false, error: opts.maxBeach === undefined ? `Book at most ${max} people at once. WhatsApp us for larger groups.` : `At most ${max} people per booking. Split larger groups into several bookings.` };
-      return {
-        ok: true,
-        quote: { passType: "BEACH", headcount: a + c, adults: a, children: c, amountJmd: a * s.beachAdultPriceJmd + c * s.beachChildPriceJmd, creditsJmd: 0 },
-      };
-    }
-    default:
-      return { ok: false, error: "Unknown pass." };
-  }
+export function todayJM(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "America/Jamaica" });
 }

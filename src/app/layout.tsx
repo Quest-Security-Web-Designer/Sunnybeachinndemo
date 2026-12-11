@@ -1,24 +1,30 @@
-import type { Metadata, Viewport } from "next";
-// Fonts are bundled from npm (@fontsource) so builds never depend on reaching Google Fonts.
-import "@fontsource/anton/latin-400.css";
-import "@fontsource/archivo/latin-400.css";
-import "@fontsource/archivo/latin-500.css";
-import "@fontsource/archivo/latin-700.css";
-import "@fontsource/archivo/latin-800.css";
-import "@fontsource/archivo/latin-900.css";
 import "./globals.css";
+import Link from "next/link";
+import type { Metadata, Viewport } from "next";
 
 export const metadata: Metadata = {
-  title: { default: "Sunny Beach Inn · Sunny Days, Irie Nights At Sunny Beach", template: "%s · Sunny Beach Inn" },
-  description: "Beachfront inn at Cutlass Bay, Ocho Rios, Jamaica. Day passes, beach entry, Marhaba restaurant and Club Inn bar & night club.",
+  title: "Sunny Beach Inn — Beach Pass Flow (demo)",
+  description: "Concept demo: buy a beach pass, pay with Lynk, scan in at the gate, redeem inclusions.",
+  robots: { index: false },
 };
-
-export const viewport: Viewport = { themeColor: "#FFC72C", width: "device-width", initialScale: 1 };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#0e7c86" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en-JM">
-      <body className="min-h-dvh">{children}</body>
+      <body>
+        <div className="demo">CONCEPT DEMO · payments are simulated until Lynk is connected</div>
+        <header className="top">
+          <Link href="/" className="brand">Sunny Beach Inn<small>Cutlass Bay · Ocho Rios</small></Link>
+          <nav style={{ display: "flex", gap: "1rem", fontSize: ".9rem" }}>
+            <Link href="/">Buy a pass</Link>
+            <Link href="/staff">Staff</Link>
+            <Link href="/admin">Admin</Link>
+          </nav>
+        </header>
+        {children}
+        <footer>Sunny Beach Inn · Cutlass Bay, Shaw Park Beach Road, Ocho Rios, Jamaica</footer>
+      </body>
     </html>
   );
 }

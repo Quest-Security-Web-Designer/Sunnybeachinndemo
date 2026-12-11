@@ -1,143 +1,52 @@
-@import "tailwindcss";
-
-:root {
-  --font-anton: "Anton";
-  --font-archivo: "Archivo";
-}
-
-/* ------------------------------------------------------------------
-   Sunny Beach Inn — street-poster design tokens
-   One palette per venue. Use: bg-sun, text-coral, bg-chili, text-magenta …
-------------------------------------------------------------------- */
-@theme {
-  --font-display: var(--font-anton), Impact, "Arial Narrow Bold", sans-serif;
-  --font-sans: var(--font-archivo), system-ui, Arial, sans-serif;
-
-  /* Sunny Beach Inn (day / main site / staff apps) */
-  --color-sun: #ffc72c;
-  --color-coral: #ff5a36;
-  --color-teal: #007a87;
-  --color-turquoise: #19c3c9;
-  --color-sand: #f6e7c8;
-  --color-ink: #0a0a0a;
-
-  /* Marhaba */
-  --color-saffron: #f2a900;
-  --color-chili: #c8361a;
-  --color-night: #14213d;
-  --color-olive: #6b7f3a;
-  --color-cream: #f5ebdc;
-
-  /* Club Inn */
-  --color-club: #0a0a0a;
-  --color-magenta: #ff1f8e;
-  --color-cyan: #00e5ff;
-  --color-acid: #e8ff00;
-}
-
-@layer base {
-  html {
-    -webkit-tap-highlight-color: transparent;
-  }
-  body {
-    @apply bg-sand text-ink font-sans antialiased;
-  }
-  h1,
-  h2,
-  h3,
-  .font-display {
-    font-family: var(--font-display);
-    text-transform: uppercase;
-    letter-spacing: 0.01em;
-    line-height: 0.92;
-  }
-  /* Two-tone focus ring: a white halo in the offset gap plus an ink outline, so it reads on sun,
-     sand, coral, teal and white (ink ring) as well as on ink/night/club (white halo). */
-  :focus-visible {
-    outline: 3px solid var(--color-ink);
-    outline-offset: 3px;
-    box-shadow: 0 0 0 3px #fff;
-  }
-}
-
-@layer components {
-  /* Hard poster shadow */
-  .poster-card {
-    border: 3px solid var(--color-ink);
-    box-shadow: 6px 6px 0 var(--color-ink);
-  }
-  .poster-btn {
-    @apply inline-flex items-center justify-center gap-2 px-5 py-3 font-display text-xl uppercase tracking-wide border-[3px] border-ink transition-transform select-none;
-    box-shadow: 4px 4px 0 var(--color-ink);
-  }
-  .poster-btn:focus-visible {
-    box-shadow: 0 0 0 3px #fff;
-  }
-  .poster-btn:active {
-    transform: translate(3px, 3px);
-    box-shadow: 1px 1px 0 var(--color-ink);
-  }
-  .poster-btn:disabled {
-    @apply opacity-50 cursor-not-allowed;
-  }
-
-  /* Sunburst rays */
-  .sunburst {
-    background-image: repeating-conic-gradient(from 0deg at 50% 110%, rgb(255 255 255 / 0.28) 0deg 7deg, transparent 7deg 14deg);
-  }
-  .sunburst-dark {
-    background-image: repeating-conic-gradient(from 0deg at 50% 110%, rgb(10 10 10 / 0.08) 0deg 7deg, transparent 7deg 14deg);
-  }
-  /* Halftone dots */
-  .halftone {
-    background-image: radial-gradient(rgb(10 10 10 / 0.22) 1.2px, transparent 1.6px);
-    background-size: 9px 9px;
-  }
-  .halftone-light {
-    background-image: radial-gradient(rgb(255 255 255 / 0.35) 1.2px, transparent 1.6px);
-    background-size: 9px 9px;
-  }
-  /* Moroccan 8-point star tile (Marhaba) */
-  .moroccan-tile {
-    background-color: var(--color-night);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cg fill='none' stroke='%23F2A900' stroke-width='2' opacity='.55'%3E%3Cpath d='M28 4l7 17 17 7-17 7-7 17-7-17-17-7 17-7z'/%3E%3Crect x='17' y='17' width='22' height='22' transform='rotate(45 28 28)'/%3E%3C/g%3E%3C/svg%3E");
-    background-size: 56px 56px;
-  }
-  .moroccan-tile-light {
-    background-color: var(--color-cream);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56' viewBox='0 0 56 56'%3E%3Cg fill='none' stroke='%23C8361A' stroke-width='1.6' opacity='.25'%3E%3Cpath d='M28 4l7 17 17 7-17 7-7 17-7-17-17-7 17-7z'/%3E%3Crect x='17' y='17' width='22' height='22' transform='rotate(45 28 28)'/%3E%3C/g%3E%3C/svg%3E");
-    background-size: 56px 56px;
-  }
-  /* Club Inn neon + glitch */
-  .neon-magenta {
-    color: #fff;
-    text-shadow: 0 0 4px #fff, 0 0 12px var(--color-magenta), 0 0 28px var(--color-magenta), 0 0 48px var(--color-magenta);
-  }
-  .neon-cyan {
-    color: #fff;
-    text-shadow: 0 0 4px #fff, 0 0 12px var(--color-cyan), 0 0 28px var(--color-cyan);
-  }
-  .glitch {
-    position: relative;
-    text-shadow: 3px 0 var(--color-magenta), -3px 0 var(--color-cyan);
-  }
-  .scanlines {
-    background-image: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.04) 0 1px, transparent 1px 3px);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  @keyframes flicker {
-    0%, 19%, 21%, 23%, 25%, 54%, 56%, 100% { opacity: 1; }
-    20%, 24%, 55% { opacity: 0.55; }
-  }
-  .flicker {
-    animation: flicker 4s infinite;
-  }
-}
-
-@media print {
-  .no-print {
-    display: none !important;
-  }
-}
+:root{--sand:#fbf6ec;--sea:#0e7c86;--sea-d:#0a5b62;--sun:#f2b33d;--ink:#10303f;--coral:#e4572e;--green:#1f9d55;--amber:#d98e04;--card:#fff;--muted:#5d7380}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--sand);color:var(--ink);font-family:"Helvetica Neue",Arial,sans-serif;line-height:1.45}
+a{color:var(--sea)}
+h1,h2,h3{font-family:Georgia,"Times New Roman",serif;margin:.2em 0 .4em;line-height:1.15}
+h1{font-size:2rem}h2{font-size:1.4rem}
+.top{background:var(--sea);color:#fff;padding:.8rem 1rem;display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.top a{color:#fff;text-decoration:none}
+.brand{font-family:Georgia,serif;font-size:1.35rem;letter-spacing:.04em}
+.brand small{display:block;font-family:Arial,sans-serif;font-size:.7rem;letter-spacing:.2em;opacity:.85;text-transform:uppercase}
+.wrap{max-width:980px;margin:0 auto;padding:1rem}
+.hero{background:linear-gradient(160deg,var(--sea) 0%,#2aa6a6 60%,var(--sun) 140%);color:#fff;padding:2.2rem 1rem;text-align:center}
+.hero p{max-width:620px;margin:.4rem auto 0;opacity:.95}
+.card{background:var(--card);border-radius:14px;padding:1.1rem;box-shadow:0 2px 10px rgba(16,48,63,.08);margin:0 0 1rem}
+.grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.pass{border:2px solid transparent;cursor:pointer;display:block}
+.pass input{position:absolute;opacity:0}
+.pass:has(input:checked){border-color:var(--sea);box-shadow:0 0 0 3px rgba(14,124,134,.18)}
+.price{font-weight:700;color:var(--sea-d);font-size:1.05rem}
+ul.inc{margin:.4rem 0 0;padding-left:1.1rem}
+.none{color:var(--muted);font-style:italic}
+label.f{display:block;font-weight:600;font-size:.9rem;margin:.6rem 0 .2rem}
+input[type=text],input[type=email],input[type=tel],input[type=date],input[type=number],input[type=password],select{width:100%;padding:.7rem;border:1.5px solid #c9d6dc;border-radius:10px;font-size:1rem;background:#fff}
+.row{display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+.btn{display:inline-block;background:var(--sun);color:var(--ink);border:0;border-radius:999px;padding:.85rem 1.5rem;font-weight:700;font-size:1rem;cursor:pointer;text-decoration:none;text-align:center}
+.btn.sea{background:var(--sea);color:#fff}.btn.red{background:var(--coral);color:#fff}.btn.ghost{background:transparent;border:1.5px solid currentColor}
+.btn.block{display:block;width:100%}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.err{background:#fde8e2;color:#9b2c12;padding:.7rem;border-radius:10px;margin:.6rem 0}
+.total{font-size:1.5rem;font-weight:800}
+.pill{display:inline-block;padding:.15rem .6rem;border-radius:999px;font-size:.78rem;font-weight:700;background:#e6f1f2;color:var(--sea-d)}
+.pill.paid{background:#dff3e7;color:#146c3a}.pill.pending{background:#fff1d6;color:#8a5a00}.pill.declined{background:#fde8e2;color:#9b2c12}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+th,td{text-align:left;padding:.5rem .4rem;border-bottom:1px solid #e5ecef;vertical-align:top}
+th{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.tablewrap{overflow-x:auto}
+.stat{font-size:2rem;font-weight:800;color:var(--sea-d)}
+.stat small{font-size:.85rem;color:var(--muted);font-weight:600}
+.result{border-radius:14px;padding:1rem;color:#fff;font-weight:800;font-size:1.3rem;margin-bottom:1rem}
+.result.green{background:var(--green)}.result.amber{background:var(--amber)}.result.red{background:var(--coral)}
+.qr{background:#fff;padding:1rem;border-radius:14px;display:inline-block}
+.muted{color:var(--muted)}
+.center{text-align:center}
+.steps{display:flex;gap:.5rem;flex-wrap:wrap;justify-content:center;margin:1rem 0 0}
+.steps span{background:rgba(255,255,255,.18);padding:.3rem .8rem;border-radius:999px;font-size:.85rem}
+.lynk{max-width:420px;margin:2rem auto;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 6px 30px rgba(0,0,0,.12)}
+.lynk header{background:#1b1464;color:#fff;padding:1rem 1.2rem;font-weight:800;letter-spacing:.05em}
+.lynk .body{padding:1.2rem}
+.demo{background:#fff1d6;color:#8a5a00;font-size:.8rem;padding:.4rem .8rem;text-align:center;font-weight:600}
+.big{display:grid;gap:.6rem;grid-template-columns:1fr 1fr}
+.big .btn{padding:1.1rem;font-size:1.1rem;border-radius:14px}
+footer{color:var(--muted);font-size:.8rem;text-align:center;padding:2rem 1rem}

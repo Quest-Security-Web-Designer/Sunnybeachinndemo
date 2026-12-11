@@ -1,40 +1,103 @@
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Pool, type PoolClient } from "pg";
 
-const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
+const g = globalThis as unknown as { __pool?: Pool; __schema?: Promise<void> };
 
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({ log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"] });
-
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
-
-export type Tx = Prisma.TransactionClient;
-
-function isSerializationFailure(e: unknown): boolean {
-  if (e instanceof Prisma.PrismaClientKnownRequestError) {
-    if (e.code === "P2034") return true; // transaction conflict / deadlock
+function pool(): Pool {
+  if (!g.__pool) {
+    g.__pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
   }
-  const msg = e instanceof Error ? e.message : String(e);
-  return /40001|could not serialize|deadlock detected|40P01/i.test(msg);
+  return g.__pool;
 }
 
-/**
- * Run fn inside a SERIALIZABLE transaction, retrying on serialization failures.
- * Used wherever two concurrent requests could both pass a check (capacity, balances).
- */
-export async function serializableTx<T>(fn: (tx: Tx) => Promise<T>, retries = 6): Promise<T> {
-  let attempt = 0;
-  for (;;) {
-    try {
-      return await prisma.$transaction(fn, {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-        maxWait: 10_000,
-        timeout: 20_000,
-      });
-    } catch (e) {
-      attempt++;
-      if (attempt > retries || !isSerializationFailure(e)) throw e;
-      await new Promise((r) => setTimeout(r, 20 * attempt + Math.random() * 50));
-    }
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS flow_ticket (
+  id text PRIMARY KEY,
+  pass text NOT NULL,
+  adults int NOT NULL,
+  children int NOT NULL,
+  people int NOT NULL CHECK (people > 0),
+  extra_chairs int NOT NULL DEFAULT 0,
+  visit_date date NOT NULL,
+  name text NOT NULL,
+  phone text NOT NULL,
+  email text NOT NULL,
+  total int NOT NULL CHECK (total > 0),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid','declined')),
+  lynk_ref text,
+  inside int NOT NULL DEFAULT 0 CHECK (inside >= 0 AND inside <= people),
+  admitted_total int NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  paid_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS flow_item (
+  ticket_id text NOT NULL REFERENCES flow_ticket(id),
+  item text NOT NULL,
+  qty int NOT NULL CHECK (qty > 0),
+  used int NOT NULL DEFAULT 0 CHECK (used >= 0 AND used <= qty),
+  PRIMARY KEY (ticket_id, item)
+);
+CREATE TABLE IF NOT EXISTS flow_event (
+  id bigserial PRIMARY KEY,
+  ticket_id text REFERENCES flow_ticket(id),
+  kind text NOT NULL,
+  detail text NOT NULL DEFAULT '',
+  at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS flow_event_at ON flow_event(at DESC);
+CREATE INDEX IF NOT EXISTS flow_ticket_date ON flow_ticket(visit_date);
+`;
+
+async function ensureSchema() {
+  if (!g.__schema) {
+    g.__schema = pool().query(SCHEMA).then(() => undefined).catch((e) => {
+      g.__schema = undefined;
+      throw e;
+    });
+  }
+  return g.__schema;
+}
+
+export async function q<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+  await ensureSchema();
+  const r = await pool().query(sql, params);
+  return r.rows as T[];
+}
+
+export async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  await ensureSchema();
+  const c = await pool().connect();
+  try {
+    await c.query("BEGIN");
+    const out = await fn(c);
+    await c.query("COMMIT");
+    return out;
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
   }
 }
+
+export type Ticket = {
+  id: string;
+  pass: "entry" | "day" | "family";
+  adults: number;
+  children: number;
+  people: number;
+  extra_chairs: number;
+  visit_date: string;
+  name: string;
+  phone: string;
+  email: string;
+  total: number;
+  status: "pending" | "paid" | "declined";
+  lynk_ref: string | null;
+  inside: number;
+  admitted_total: number;
+  created_at: Date;
+  paid_at: Date | null;
+};
+export type ItemRow = { ticket_id: string; item: string; qty: number; used: number };
+
+export const TICKET_COLS = `id, pass, adults, children, people, extra_chairs, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, inside, admitted_total, created_at, paid_at`;
