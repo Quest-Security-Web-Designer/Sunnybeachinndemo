@@ -175,8 +175,10 @@ export async function gateMove(rawId: string, dir: "in" | "out", n: number): Pro
     } else {
       if (n > t.inside) return { msg: `Only ${t.inside} from this ticket are inside.`, tone: "red" as const };
       await c.query(`UPDATE flow_ticket SET inside = inside - $2, left_total = left_total + $2 WHERE id=$1`, [id, n]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left · ${STAFF} · ${n} spot(s) reopened for booking`]);
-      return { msg: `${n} LEFT — ${n} spot${n === 1 ? "" : "s"} now open for booking.`, tone: "amber" as const };
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left · ${STAFF}`]);
+      const cap = await getCapacity(c);
+      const open = Math.max(0, cap - (await taken(today, c)));
+      return { msg: `${n} LEFT — ${open} of ${cap} spots now available.`, tone: "amber" as const };
     }
   });
   return view(id, res.msg, res.tone);
