@@ -3,6 +3,7 @@ import { route } from "@/lib/api";
 import { fetchActivity, fetchScans, parseLogFilters, toCsv } from "@/lib/reports";
 import { REPORT_ROLES } from "@/lib/roles";
 import { formatJmDateTime } from "@/lib/time";
+import { deviceLabel } from "@/lib/activity-format";
 
 export const dynamic = "force-dynamic";
 
@@ -23,8 +24,8 @@ export const GET = route(async (req: Request) => {
   } else {
     const { rows } = await fetchActivity(user, f, { all: true });
     csv = toCsv(
-      ["Time (Jamaica)", "Time (UTC)", "Action", "Staff", "Outlet", "Booking ref", "Guest", "Account ID", "Amount (JMD)", "Method", "Device", "Details"],
-      rows.map((r) => [formatJmDateTime(r.createdAt), r.createdAt, r.action, r.staffName ?? (r.action === "booking_paid" || r.action === "expiry_run" ? "System" : ""), r.outletName, r.bookingRef, r.customerName, r.accountId, r.amountJmd, r.method, r.deviceId, r.details]),
+      ["Time (Jamaica)", "Time (UTC)", "Action", "Staff", "Outlet", "Booking ref", "Guest", "Account ID", "Amount (JMD)", "Method", "Tablet", "Details"],
+      rows.map((r) => [formatJmDateTime(r.createdAt), r.createdAt, r.action, r.staffName ?? (r.action === "booking_paid" || r.action === "expiry_run" ? "System" : ""), r.outletName, r.bookingRef, r.customerName, r.accountId, r.amountJmd, r.method, deviceLabel(r.deviceId), r.details]),
     );
     name = `activity_${f.from}_to_${f.to}.csv`;
   }

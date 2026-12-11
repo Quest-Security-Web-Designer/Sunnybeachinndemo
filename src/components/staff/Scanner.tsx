@@ -27,8 +27,35 @@ export type ScannerProps = {
   dedupeMs?: number;
   /** Listen for USB/Bluetooth "keyboard wedge" scanners anywhere on the page (default true). */
   keyboardWedge?: boolean;
+  /**
+   * Start the camera on mount. `true` always; `"remember"` only if the camera was left on the last
+   * time a scanner with the same `rememberKey` was used on this device (stored in localStorage).
+   */
+  autoStart?: boolean | "remember";
+  /** Per-device memory slot for the camera on/off choice (e.g. "pos-credits"). Used with autoStart="remember". */
+  rememberKey?: string;
   className?: string;
 };
+
+const CAM_PREF_PREFIX = "sbi.scanner.camera.";
+
+function readCamPref(key: string | undefined): boolean {
+  if (!key || typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(CAM_PREF_PREFIX + key) === "on";
+  } catch {
+    return false;
+  }
+}
+
+function writeCamPref(key: string | undefined, on: boolean) {
+  if (!key || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CAM_PREF_PREFIX + key, on ? "on" : "off");
+  } catch {
+    /* private mode / quota: not remembered */
+  }
+}
 
 const TONES: Record<NonNullable<ScannerProps["tone"]>, string> = {
   teal: "bg-teal text-white",
@@ -45,7 +72,7 @@ const TONES: Record<NonNullable<ScannerProps["tone"]>, string> = {
  *  3. USB/Bluetooth scanners that type the code quickly and press Enter.
  * The same code read again within `dedupeMs` is ignored (cameras fire many times per second).
  */
-export function Scanner({ onScan, paused = false, label = "Scan code", tone = "teal", dedupeMs = 2500, keyboardWedge = true, className = "" }: ScannerProps) {
+export function Scanner({ onScan, paused = false, label = "Scan code", tone = "teal", dedupeMs = 2500, keyboardWedge = true, autoStart = false, rememberKey, className = "" }: ScannerProps) {
   const rid = useId().replace(/[^a-zA-Z0-9]/g, "");
   const regionId = `scanner-${rid}`;
   const scannerRef = useRef<Html5QrcodeLike | null>(null);
@@ -57,6 +84,11 @@ export function Scanner({ onScan, paused = false, label = "Scan code", tone = "t
   const [camError, setCamError] = useState<string | null>(null);
   const [manual, setManual] = useState("");
   const [flash, setFlash] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const focusInput = useCallback(() => {
+    // Camera off: put the cursor in the code box so a typed/pasted code or a handheld scanner goes straight in.
+    window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 0);
+  }, []);
 
   useEffect(() => {
     onScanRef.current = onScan;
@@ -137,10 +169,31 @@ export function Scanner({ onScan, paused = false, label = "Scan code", tone = "t
       scannerRef.current = null;
       setCamOn(false);
       setCamError(cameraErrorMessage(e));
+      focusInput();
     } finally {
       setStarting(false);
     }
-  }, [emit, regionId]);
+  }, [emit, regionId, focusInput]);
+
+  // On mount: start the camera if asked to (or if this device last left it on), otherwise focus the code box.
+  useEffect(() => {
+    const shouldStart = autoStart === true || (autoStart === "remember" && readCamPref(rememberKey));
+    if (shouldStart) void startCamera();
+    else if (autoStart !== false) focusInput(); // opted-in scanners (POS credits) only: the gate keeps focus where staff left it
+    // Mount-only: the remembered choice is read once per scan step.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function toggleCamera() {
+    if (camOn) {
+      writeCamPref(rememberKey, false);
+      void stopCamera().then(focusInput);
+    } else {
+      void startCamera().then(() => {
+        if (scannerRef.current) writeCamPref(rememberKey, true);
+      });
+    }
+  }
 
   // Always release the camera on unmount.
   useEffect(() => {
@@ -188,7 +241,7 @@ export function Scanner({ onScan, paused = false, label = "Scan code", tone = "t
         <h2 className="font-display text-2xl sm:text-3xl">{label}</h2>
         <button
           type="button"
-          onClick={() => (camOn ? stopCamera() : startCamera())}
+          onClick={toggleCamera}
           disabled={starting}
           className={`poster-btn min-h-12 px-4 py-2 text-lg ${camOn ? "bg-ink text-sun" : "bg-sun text-ink"}`}
           aria-pressed={camOn}
@@ -200,9 +253,9 @@ export function Scanner({ onScan, paused = false, label = "Scan code", tone = "t
       <div className={`relative bg-ink transition-[outline] ${flash ? "outline-4 -outline-offset-4 outline-sun" : ""}`}>
         <div id={regionId} className="w-full [&_video]:!w-full [&_video]:object-cover" style={{ minHeight: camOn ? 220 : 0 }} />
         {!camOn && (
-          <div className="halftone-light flex min-h-40 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-white">
-            <span className="font-display text-3xl text-sun">{starting ? "Opening camera…" : "Camera off"}</span>
-            <span className="text-sm font-bold">Tap “Start camera”, type the code below, or use a handheld scanner.</span>
+          <div className="halftone-light flex min-h-20 flex-col items-center justify-center gap-1 px-4 py-3 text-center text-white">
+            <span className="font-display text-2xl leading-none text-sun">{starting ? "Opening camera…" : "Camera off"}</span>
+            <span className="text-xs font-bold">Tap “Start camera”, type the code below, or use a handheld scanner.</span>
           </div>
         )}
         {paused && (
@@ -224,6 +277,7 @@ export function Scanner({ onScan, paused = false, label = "Scan code", tone = "t
         </label>
         <input
           id={`${regionId}-manual`}
+          ref={inputRef}
           value={manual}
           onChange={(e) => setManual(e.target.value)}
           placeholder="Type or paste code"

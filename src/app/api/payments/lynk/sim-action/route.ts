@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { assertSameOrigin, parseJson, route } from "@/lib/api";
-import { HttpError } from "@/lib/auth";
+import { HttpError } from "@/lib/http-error";
+import { env } from "@/lib/env";
 import { lynkSimAct } from "@/lib/payments/lynk-sim";
 import { bookingPath, limitOrThrow, loadSimCheckout, processLynkWebhook, reqIp, safeKeyEq, signedLynkRequest } from "@/components/checkout/server";
 
@@ -19,6 +20,8 @@ const Body = z.object({
  * process with exactly the same code as POST /api/payments/lynk/webhook.
  */
 export const POST = route(async (req: Request) => {
+  // The simulator approves payments for free: it only exists in DEMO_MODE.
+  if (!env.demoMode) throw new HttpError(404, "Not found.");
   assertSameOrigin(req);
   await limitOrThrow(`lynk-sim:${reqIp(req)}`, 30, 600);
   const b = await parseJson(req, Body);

@@ -66,13 +66,19 @@ export default async function MarhabaPage() {
           </h2>
           <ul className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {MARHABA.services.map((s, i) => (
-              <li
-                key={s}
-                className={`flex min-h-24 items-end border-[3px] border-night p-3 font-display text-2xl leading-[0.95] shadow-[4px_4px_0_#14213D] ${
-                  ["bg-cream", "bg-chili text-cream", "bg-olive text-cream", "bg-night text-saffron", "bg-cream"][i % 5]
-                } ${i === MARHABA.services.length - 1 && MARHABA.services.length % 2 === 1 ? "col-span-2 sm:col-span-1" : ""}`}
-              >
-                {s}
+              <li key={s} className={i === MARHABA.services.length - 1 && MARHABA.services.length % 2 === 1 ? "col-span-2 sm:col-span-1" : ""}>
+                <a
+                  href={`tel:${MARHABA.phoneTel}`}
+                  aria-label={`${s}: call Marhaba on ${MARHABA.phone}`}
+                  className={`flex h-full min-h-24 flex-col justify-between gap-2 border-[3px] border-night p-3 shadow-[4px_4px_0_#14213D] transition-transform hover:-translate-y-0.5 active:translate-x-[3px] active:translate-y-[3px] active:shadow-[1px_1px_0_#14213D] ${
+                    ["bg-cream", "bg-chili text-cream", "bg-olive text-cream", "bg-night text-saffron", "bg-cream"][i % 5]
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-widest opacity-90">
+                    <PhoneIcon /> Call
+                  </span>
+                  <span className="font-display text-2xl leading-[0.95]">{s}</span>
+                </a>
               </li>
             ))}
           </ul>
@@ -127,5 +133,13 @@ export default async function MarhabaPage() {
         </div>
       </section>
     </div>
+  );
+}
+
+function PhoneIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+      <path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z" />
+    </svg>
   );
 }

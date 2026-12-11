@@ -23,6 +23,17 @@ export type SessionUser = {
   outletId: string | null;
 };
 
+/**
+ * Per-top-up ceiling for outlet staff (insider control): bigger in-person top-ups must be recorded by an outlet
+ * manager or admin. Every top-up is in Activity (filter: Top-up + staff) for the owner to reconcile.
+ */
+export const STAFF_TOP_UP_LIMIT = 20_000;
+
+/** The largest single top-up this user may record, or null for no role ceiling (managers, admins). */
+export function topUpRoleLimit(u: Pick<SessionUser, "role">): number | null {
+  return u.role === "outlet_staff" ? STAFF_TOP_UP_LIMIT : null;
+}
+
 export function isAdmin(u: Pick<SessionUser, "role">): boolean {
   return u.role === "super_admin" || u.role === "admin";
 }

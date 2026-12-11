@@ -70,10 +70,16 @@ export async function posSummary(outletId: string, staffId: string): Promise<Pos
     m.totalJmd += t;
   }
   const mineSales = mine.find((g) => g.kind === "order");
+  const mineTopUps = mine.find((g) => g.kind === "top_up");
   return {
     date: today,
     sales,
     topUps,
-    mine: { count: mineSales?._count._all ?? 0, totalJmd: mineSales?._sum.amountJmd ?? 0 },
+    mine: {
+      count: mineSales?._count._all ?? 0,
+      totalJmd: mineSales?._sum.amountJmd ?? 0,
+      topUpCount: mineTopUps?._count._all ?? 0,
+      topUpJmd: mineTopUps?._sum.amountJmd ?? 0,
+    },
   };
 }

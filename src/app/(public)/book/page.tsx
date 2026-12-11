@@ -5,7 +5,7 @@ import { FAMILY_MAX_PEOPLE, BEACH_MAX_PER_BOOKING, PASS_NAMES, PASS_TYPES, passF
 import { enabledProviders } from "@/lib/payments/registry";
 import { getSettings } from "@/lib/settings";
 import { todayCreditsExpired } from "@/lib/bookings";
-import { addDays, formatHhmm, jmDateString } from "@/lib/time";
+import { addDays, formatHhmm, isDateString, jmDateString } from "@/lib/time";
 import { BookingWizard, type WizardConfig } from "@/components/checkout/booking-wizard";
 
 export const dynamic = "force-dynamic";
@@ -41,7 +41,7 @@ export default async function BookPage({ searchParams }: { searchParams: Promise
 
   return (
     <div className="sunburst-dark min-h-full bg-sun">
-      <BookingWizard config={config} initialPass={passFromSlug(passParam)} />
+      <BookingWizard config={config} initialPass={passFromSlug(passParam)} initialDate={typeof sp.date === "string" && isDateString(sp.date) ? sp.date : null} />
     </div>
   );
 }

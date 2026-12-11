@@ -20,6 +20,7 @@ export function PosApp({
   initialMenu,
   expiryLabel,
   topUpMax,
+  topUpManagerAbove = null,
   lynkQrSvg,
 }: {
   outlet: Outlet;
@@ -27,6 +28,8 @@ export function PosApp({
   initialMenu: PosMenuItem[];
   expiryLabel: string;
   topUpMax: number;
+  /** Outlet staff: top-ups above this need a manager (null: no role ceiling). */
+  topUpManagerAbove?: number | null;
   lynkQrSvg: string;
 }) {
   const theme = posTheme(outlet.venue);
@@ -118,15 +121,15 @@ export function PosApp({
   return (
     <div className={`flex min-h-[calc(100dvh-52px)] flex-col lg:h-[calc(100dvh-52px)] ${theme.page}`} data-venue={theme.venue}>
       {/* Venue bar */}
-      <div className={`no-print flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2 ${theme.bar}`}>
-        <div className="flex items-center gap-4">
+      <div className={`no-print flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-1.5 sm:gap-x-6 sm:px-4 sm:py-2 ${theme.bar}`}>
+        <div className="flex items-center gap-2 sm:gap-4">
           {club ? (
             <div className="leading-none">
-              <ClubInnWordmark className="flicker text-5xl" />
-              <span className="ml-3 font-display text-2xl tracking-widest text-cyan">{outlet.kind === "night_club" ? "NIGHT CLUB" : "BAR"}</span>
+              <ClubInnWordmark className="flicker text-3xl sm:text-5xl" />
+              <span className="ml-2 font-display text-lg tracking-widest text-cyan sm:ml-3 sm:text-2xl">{outlet.kind === "night_club" ? "NIGHT CLUB" : "BAR"}</span>
             </div>
           ) : (
-            <MarhabaWordmark className="[&>span:first-child]:text-5xl" />
+            <MarhabaWordmark className="[&>span:first-child]:text-3xl sm:[&>span:first-child]:text-5xl" />
           )}
           {club && <AgeNotice className="text-acid" />}
         </div>
@@ -145,7 +148,7 @@ export function PosApp({
               aria-selected={mode === m}
               data-testid={`mode-${m}`}
               onClick={() => (m === "topup" ? openTopUp(null) : setMode("sell"))}
-              className={`min-h-12 px-6 font-display text-2xl tracking-wide ${mode === m ? theme.modeOn : theme.modeOff}`}
+              className={`min-h-12 px-4 font-display text-xl tracking-wide sm:px-6 sm:text-2xl ${mode === m ? theme.modeOn : theme.modeOff}`}
             >
               {label}
             </button>
@@ -155,17 +158,18 @@ export function PosApp({
         <button
           type="button"
           onClick={() => void reloadMenu()}
+          aria-label="Reload menu"
           className={`min-h-12 border-2 px-3 text-sm font-extrabold uppercase tracking-wider ${club ? "border-cyan/60 text-cyan" : "border-cream/60 text-cream"}`}
           title="Reload the menu from the server"
         >
-          ↻ Reload menu
+          ↻<span className="hidden sm:inline"> Reload menu</span>
         </button>
 
-        <div className={`ml-auto text-right text-sm font-bold leading-tight ${club ? "text-white/80" : "text-cream"}`}>
+        <div className={`ml-auto text-right text-xs font-bold leading-tight sm:text-sm ${club ? "text-white/80" : "text-cream"}`}>
           <p>
             Till: <span className="font-extrabold">{outlet.name}</span> · {staffName}
           </p>
-          <p className="text-xs uppercase tracking-[0.18em] opacity-80">Credits expire {expiryLabel} today</p>
+          <p className="hidden text-xs uppercase tracking-[0.18em] opacity-80 sm:block">Credits expire {expiryLabel} today</p>
         </div>
       </div>
 
@@ -184,7 +188,9 @@ export function PosApp({
           theme={theme}
           outletId={outlet.id}
           topUpMax={topUpMax}
+          managerAbove={topUpManagerAbove}
           prefill={prefill}
+          lynkQrSvg={lynkQrSvg}
           onDone={() => void refreshSummary()}
           onBackToOrder={(code) => {
             setMode("sell");
@@ -244,7 +250,7 @@ export function PosApp({
           </section>
 
           {/* Current order */}
-          <section className={`flex min-h-[420px] flex-col lg:min-h-0 ${theme.panel}`} aria-label="Current order">
+          <section id="pos-order" className={`flex min-h-[420px] scroll-mt-3 flex-col lg:min-h-0 ${theme.panel}`} aria-label="Current order">
             <div className={`flex items-center justify-between gap-3 border-b-[3px] border-ink px-4 py-2 ${theme.panelHead}`}>
               <h2 className="font-display text-3xl">
                 Order{count ? ` · ${count}` : ""}
@@ -313,6 +319,29 @@ export function PosApp({
               </button>
             </div>
           </section>
+        </div>
+      )}
+
+      {/* Phones / small tablets: the order panel sits below the menu, so keep the running total + CHARGE on screen. */}
+      {mode === "sell" && lines.length > 0 && (
+        <div className={`no-print sticky bottom-0 z-30 flex min-h-16 items-center gap-3 border-t-[3px] border-ink px-3 py-2 shadow-[0_-4px_0_#0a0a0a] lg:hidden ${theme.total}`} data-testid="pos-sticky-bar">
+          <a href="#pos-order" className="min-w-0 flex-1 leading-none" aria-label={`Order, ${count} item${count === 1 ? "" : "s"}, ${formatJmd(total)}. Show the order`}>
+            <span className="block text-xs font-extrabold uppercase tracking-[0.2em] opacity-80">Order · {count} item{count === 1 ? "" : "s"}</span>
+            <span className="font-display text-4xl tabular-nums" data-testid="sticky-total">
+              {formatJmd(total)}
+            </span>
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              setNotice(null);
+              setSheet({ resumeCode: null });
+            }}
+            data-testid="sticky-charge"
+            className={`poster-btn min-h-14 px-5 text-3xl ${theme.charge}`}
+          >
+            Charge
+          </button>
         </div>
       )}
 

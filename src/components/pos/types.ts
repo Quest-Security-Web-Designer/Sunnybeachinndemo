@@ -30,12 +30,14 @@ export type PosSaleResponse =
       lines: { name: string; qty: number; unitPriceJmd: number }[];
       ref: string | null;
       at: string;
+      /** A retry of a sale that was already recorded: this is the original receipt. */
+      replayed?: boolean;
     }
   | { ok: false; result: string; message: string; account?: PosAccount; totalJmd?: number };
 
 export type PosTopUpResponse =
-  | { ok: true; balanceAfter: number; amountJmd: number; method: "card" | "lynk" | "cash"; account: PosAccount; ref: string | null; at: string }
+  | { ok: true; balanceAfter: number; amountJmd: number; method: "card" | "lynk" | "cash"; account: PosAccount; ref: string | null; at: string; replayed?: boolean }
   | { ok: false; result: string; message: string; account?: PosAccount };
 
 type Bucket = { count: number; totalJmd: number; byMethod: Record<string, { count: number; totalJmd: number }> };
-export type PosSummary = { date: string; sales: Bucket; topUps: Bucket; mine: { count: number; totalJmd: number } };
+export type PosSummary = { date: string; sales: Bucket; topUps: Bucket; mine: { count: number; totalJmd: number; topUpCount: number; topUpJmd: number } };

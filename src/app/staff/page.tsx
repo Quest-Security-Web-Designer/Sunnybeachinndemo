@@ -5,6 +5,7 @@ import { requirePageUser } from "@/lib/auth";
 import { GATE_ROLES, REPORT_ROLES, ROLE_LABELS, canUseOutlet } from "@/lib/roles";
 import { AgeNotice } from "@/components/brand";
 import { formatJmDate, jmDateString } from "@/lib/time";
+import { greetName } from "@/lib/greet";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Staff" };
@@ -107,10 +108,4 @@ function Tile({
       </span>
     </Link>
   );
-}
-
-/** "Mrs Dibbs" stays "Mrs Dibbs"; "Kemar Reid" becomes "Kemar". */
-function greetName(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  return /^(mrs?|ms|miss|dr)\.?$/i.test(parts[0] ?? "") ? parts.slice(0, 2).join(" ") : (parts[0] ?? name);
 }

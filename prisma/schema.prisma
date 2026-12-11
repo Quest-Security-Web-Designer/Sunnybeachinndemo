@@ -144,21 +144,21 @@ model MenuItem {
 
 /// Singleton row (id = 1). Editable by super_admin.
 model Settings {
-  id                   Int      @id @default(1)
-  familyPassPriceJmd   Int      @default(9000)
-  familyPassCredits    Int      @default(9000)
-  dayPassPriceJmd      Int      @default(12000)
-  dayPassCredits       Int      @default(12000)
-  beachAdultPriceJmd   Int      @default(2500)
-  beachChildPriceJmd   Int      @default(1500)
-  dailyCapacity        Int      @default(200)
-  creditExpiryTime     String   @default("17:00") /// HH:mm America/Jamaica
-  usdToJmdRate         Int      @default(160) /// ASSUMPTION — owner to confirm
-  enabledProviders     String[] @default(["wipay", "lynk"])
-  holdMinutes          Int      @default(15)
-  bookingWindowDays    Int      @default(60)
-  updatedAt            DateTime @updatedAt
-  updatedById          String?
+  id                 Int      @id @default(1)
+  familyPassPriceJmd Int      @default(9000)
+  familyPassCredits  Int      @default(9000)
+  dayPassPriceJmd    Int      @default(12000)
+  dayPassCredits     Int      @default(12000)
+  beachAdultPriceJmd Int      @default(2500)
+  beachChildPriceJmd Int      @default(1500)
+  dailyCapacity      Int      @default(200)
+  creditExpiryTime   String   @default("17:00") /// HH:mm America/Jamaica
+  usdToJmdRate       Int      @default(160) /// ASSUMPTION — owner to confirm
+  enabledProviders   String[] @default(["wipay", "lynk"])
+  holdMinutes        Int      @default(15)
+  bookingWindowDays  Int      @default(60)
+  updatedAt          DateTime @updatedAt
+  updatedById        String?
 }
 
 model Booking {
@@ -203,6 +203,8 @@ model Account {
   visitDate     DateTime      @db.Date
   checkedInAt   DateTime?
   checkedInById String?
+  /// People admitted through the gate so far (0..booking.headcount). Check-in can be partial.
+  admittedCount Int           @default(0)
   expiredAt     DateTime?
   createdAt     DateTime      @default(now())
 
@@ -217,18 +219,18 @@ model Account {
 
 /// Pre-printed wristbands with random IDs. Linked to an account at check-in.
 model Wristband {
-  id            String    @id @default(cuid())
-  code          String    @unique /// printed barcode payload (signed, see lib/tokens.ts)
-  codeHash      String    @unique /// sha256(code id) for offline manifest
-  label         String? /// e.g. "Member 2"
-  accountId     String?
-  account       Account?  @relation(fields: [accountId], references: [id])
-  active        Boolean   @default(true)
-  linkedAt      DateTime?
-  linkedById    String?
-  deactivatedAt DateTime?
+  id              String    @id @default(cuid())
+  code            String    @unique /// printed barcode payload (signed, see lib/tokens.ts)
+  codeHash        String    @unique /// sha256(code id) for offline manifest
+  label           String? /// e.g. "Member 2"
+  accountId       String?
+  account         Account?  @relation(fields: [accountId], references: [id])
+  active          Boolean   @default(true)
+  linkedAt        DateTime?
+  linkedById      String?
+  deactivatedAt   DateTime?
   deactivatedById String?
-  createdAt     DateTime  @default(now())
+  createdAt       DateTime  @default(now())
 
   @@index([accountId])
 }
@@ -257,17 +259,19 @@ model LedgerEntry {
 }
 
 model Order {
-  id        String      @id @default(cuid())
-  outletId  String
-  outlet    Outlet      @relation(fields: [outletId], references: [id])
-  staffId   String
-  staff     User        @relation(fields: [staffId], references: [id])
-  accountId String?
-  account   Account?    @relation(fields: [accountId], references: [id])
-  totalJmd  Int
-  method    PayMethod
-  status    String      @default("paid") /// paid | refunded
-  createdAt DateTime    @default(now())
+  id              String    @id @default(cuid())
+  outletId        String
+  outlet          Outlet    @relation(fields: [outletId], references: [id])
+  staffId         String
+  staff           User      @relation(fields: [staffId], references: [id])
+  accountId       String?
+  account         Account?  @relation(fields: [accountId], references: [id])
+  totalJmd        Int
+  method          PayMethod
+  status          String    @default("paid") /// paid | refunded
+  /// Idempotency key from the till (one per charge sheet). A retried sale with the same id returns the original receipt.
+  clientRequestId String?   @unique
+  createdAt       DateTime  @default(now())
 
   items    OrderItem[]
   payments Payment[]
@@ -276,9 +280,9 @@ model Order {
 }
 
 model OrderItem {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   orderId      String
-  order        Order    @relation(fields: [orderId], references: [id])
+  order        Order     @relation(fields: [orderId], references: [id])
   menuItemId   String?
   menuItem     MenuItem? @relation(fields: [menuItemId], references: [id])
   name         String
@@ -288,25 +292,27 @@ model OrderItem {
 
 /// Every movement of money (online or in person) is recorded here.
 model Payment {
-  id          String        @id @default(cuid())
-  kind        PaymentKind
-  method      PayMethod
-  provider    String /// wipay | lynk | ncb_terminal | lynk_qr | cash | ledger | comp | offline
-  providerRef String? /// provider's transaction reference
-  status      PaymentStatus @default(pending)
-  amountJmd   Int
-  currency    String        @default("JMD")
-  bookingId   String?
-  booking     Booking?      @relation(fields: [bookingId], references: [id])
-  orderId     String?
-  order       Order?        @relation(fields: [orderId], references: [id])
-  accountId   String? /// for top-ups
-  outletId    String?
-  outlet      Outlet?       @relation(fields: [outletId], references: [id])
-  staffId     String?
-  meta        Json?
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  id              String        @id @default(cuid())
+  kind            PaymentKind
+  method          PayMethod
+  provider        String /// wipay | lynk | ncb_terminal | lynk_qr | cash | ledger | comp | offline
+  providerRef     String? /// provider's transaction reference
+  status          PaymentStatus @default(pending)
+  amountJmd       Int
+  currency        String        @default("JMD")
+  bookingId       String?
+  booking         Booking?      @relation(fields: [bookingId], references: [id])
+  orderId         String?
+  order           Order?        @relation(fields: [orderId], references: [id])
+  accountId       String? /// for top-ups
+  outletId        String?
+  outlet          Outlet?       @relation(fields: [outletId], references: [id])
+  staffId         String?
+  meta            Json?
+  /// Idempotency key from the till for top-ups. A retried top-up with the same id returns the original receipt.
+  clientRequestId String?       @unique
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
 
   @@index([provider, providerRef])
   @@index([createdAt])
@@ -315,34 +321,34 @@ model Payment {
 
 /// State held by the SIMULATED external providers (stand-in for WiPay's/Lynk's own servers).
 model SimTransaction {
-  id          String   @id @default(cuid())
-  provider    String /// wipay | lynk
-  ref         String   @unique /// provider transaction id
-  paymentId   String
-  amountJmd   Int
-  status      String   @default("pending") /// pending | approved | declined | refunded
-  detail      Json?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id        String   @id @default(cuid())
+  provider  String /// wipay | lynk
+  ref       String   @unique /// provider transaction id
+  paymentId String
+  amountJmd Int
+  status    String   @default("pending") /// pending | approved | declined | refunded
+  detail    Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 /// Every scan attempt, valid or not.
 model ScanLog {
-  id        String   @id @default(cuid())
-  action    String /// gate_lookup | check_in | pos_lookup | charge | top_up | link_wristband | public_view
-  kind      String /// qr | wristband | unknown
-  result    String /// ok | bad_format | bad_signature | not_found | not_yet_valid | expired | not_checked_in | already_checked_in | deactivated | rate_limited | insufficient_funds | credits_expired
+  id         String   @id @default(cuid())
+  action     String /// gate_lookup | check_in | pos_lookup | charge | top_up | link_wristband | public_view
+  kind       String /// qr | wristband | unknown
+  result     String /// ok | bad_format | bad_signature | not_found | not_yet_valid | expired | not_checked_in | already_checked_in | deactivated | rate_limited | insufficient_funds | credits_expired
   codePrefix String? /// first chars of what was scanned (never the full secret)
-  accountId String?
-  account   Account? @relation(fields: [accountId], references: [id])
-  staffId   String?
-  staff     User?    @relation(fields: [staffId], references: [id])
-  deviceId  String?
-  outletId  String?
-  outlet    Outlet?  @relation(fields: [outletId], references: [id])
-  location  String? /// gate | outlet slug | public
-  ip        String?
-  createdAt DateTime @default(now())
+  accountId  String?
+  account    Account? @relation(fields: [accountId], references: [id])
+  staffId    String?
+  staff      User?    @relation(fields: [staffId], references: [id])
+  deviceId   String?
+  outletId   String?
+  outlet     Outlet?  @relation(fields: [outletId], references: [id])
+  location   String? /// gate | outlet slug | public
+  ip         String?
+  createdAt  DateTime @default(now())
 
   @@index([createdAt])
   @@index([accountId])

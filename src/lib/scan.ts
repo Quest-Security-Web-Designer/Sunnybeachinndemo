@@ -63,6 +63,8 @@ export type AccountSummary = {
   visitDate: string;
   status: AccountStatus;
   checkedInAt: string | null;
+  /** People admitted through the gate so far (check-in can be partial). */
+  admittedCount: number;
   balance: number;
   creditsExpireAt: string;
   creditsExpired: boolean;
@@ -190,6 +192,7 @@ export async function accountSummary(accountId: string, via: "qr" | "wristband" 
     visitDate,
     status: a.status,
     checkedInAt: a.checkedInAt?.toISOString() ?? null,
+    admittedCount: a.status === "pending" ? 0 : a.admittedCount,
     balance,
     creditsExpireAt: expAt.toISOString(),
     // An expiry entry (e.g. the demo "run expiry now") closes credits for the rest of the visit, like 5 PM does.

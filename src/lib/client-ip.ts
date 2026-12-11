@@ -1,17 +1,20 @@
 /**
  * Client IP for rate-limit keys.
- *  - Prefer headers the platform sets itself (Vercel: x-vercel-forwarded-for / x-real-ip).
- *  - Otherwise use the RIGHT-most X-Forwarded-For hop (the one appended by our own proxy); the left-most
- *    entry is whatever the client sent and is trivially spoofable.
+ *  - On Vercel (process.env.VERCEL set) prefer the headers the platform sets itself (x-vercel-forwarded-for /
+ *    x-real-ip): Vercel overwrites them, so clients can't spoof them there.
+ *  - Anywhere else those headers are just client input (anyone can send "x-real-ip: 1.2.3.4"), so they are
+ *    ignored and the RIGHT-most X-Forwarded-For hop (the one appended by our own proxy) is used; the left-most
+ *    entry is whatever the client sent.
  *  - IPv6 addresses are reduced to their /64 so one host can't rotate through 2^64 rate-limit buckets.
  */
-export function ipFromHeaders(h: Pick<Headers, "get">): string {
+export function ipFromHeaders(h: Pick<Headers, "get">, onVercel: boolean = !!process.env.VERCEL): string {
   const pick = (v: string | null, rightmost = false) => {
     if (!v) return null;
     const parts = v.split(",").map((s) => s.trim()).filter(Boolean);
     return (rightmost ? parts[parts.length - 1] : parts[0]) ?? null;
   };
-  const ip = pick(h.get("x-vercel-forwarded-for")) ?? pick(h.get("x-real-ip")) ?? pick(h.get("x-forwarded-for"), true) ?? "unknown";
+  const platform = onVercel ? (pick(h.get("x-vercel-forwarded-for")) ?? pick(h.get("x-real-ip"))) : null;
+  const ip = platform ?? pick(h.get("x-forwarded-for"), true) ?? "unknown";
   return normalizeIp(ip);
 }
 

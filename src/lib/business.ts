@@ -66,3 +66,20 @@ export const NEARBY = [
 export function whatsappLink(text?: string): string {
   return text ? `${INN.whatsappUrl}?text=${encodeURIComponent(text)}` : INN.whatsappUrl;
 }
+
+/** Google Maps search for the inn's address (no API key, works on every phone). */
+export const DIRECTIONS_URL = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(INN.address)}`;
+
+/**
+ * Google Calendar "add event" link: an all-day event on `visitDate` (YYYY-MM-DD) at the inn.
+ * End date is exclusive, so it is the following day.
+ */
+export function calendarUrl(visitDate: string, title: string, details?: string): string {
+  const start = visitDate.replace(/-/g, "");
+  const d = new Date(`${visitDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  const end = d.toISOString().slice(0, 10).replace(/-/g, "");
+  const p = new URLSearchParams({ action: "TEMPLATE", text: title, dates: `${start}/${end}`, location: INN.address });
+  if (details) p.set("details", details);
+  return `https://calendar.google.com/calendar/render?${p.toString()}`;
+}

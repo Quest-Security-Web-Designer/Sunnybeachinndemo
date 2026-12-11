@@ -2,12 +2,13 @@ import "server-only";
 import { timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
-import { applyPaymentResult, BookingInputError, CapacityError } from "@/lib/bookings";
+import { applyPaymentResult, BookingInputError, CapacityError, HoldsBusyError } from "@/lib/bookings";
 import { getProvider } from "@/lib/payments/registry";
 import { lynkSim } from "@/lib/payments/lynk-sim";
 import { rateLimit } from "@/lib/ratelimit";
 import { HttpError } from "@/lib/http-error";
 import { ipFromHeaders } from "@/lib/client-ip";
+import { waitPhrase } from "@/lib/wait-phrase";
 
 /**
  * Server helpers for the patron checkout flow (routes + pages under /book, /pay, /booking).
@@ -52,7 +53,7 @@ export function reqIp(req: Request): string {
 
 export async function limitOrThrow(key: string, limit: number, windowSec: number) {
   const rl = await rateLimit(key, limit, windowSec);
-  if (!rl.ok) throw new HttpError(429, `Too many attempts. Please wait ${rl.retryAfterSec}s and try again.`, "rate_limited");
+  if (!rl.ok) throw new HttpError(429, `Too many attempts. Please wait ${waitPhrase(rl.retryAfterSec)} and try again.`, "rate_limited");
 }
 
 /** Load a simulated provider transaction with our Payment + Booking. */
@@ -103,6 +104,7 @@ export function checkoutError(e: unknown): never {
   if (e instanceof CapacityError) {
     throw new HttpError(409, e.remaining <= 0 ? "Sorry, that date just sold out. Please pick another day." : `Only ${e.remaining} spot${e.remaining === 1 ? "" : "s"} left on that date. Reduce your group or pick another day.`, "sold_out");
   }
+  if (e instanceof HoldsBusyError) throw new HttpError(429, e.message, "busy");
   if (e instanceof BookingInputError) throw new HttpError(400, e.message, "invalid");
   throw e;
 }

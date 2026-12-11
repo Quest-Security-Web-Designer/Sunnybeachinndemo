@@ -2,6 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePageUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { isExpiredUnpaid, refundDueJmd } from "@/lib/bookings";
+import { getSettings } from "@/lib/settings";
 import { getBalance } from "@/lib/ledger";
 import { formatJmd } from "@/lib/money";
 import { PASS_NAMES } from "@/lib/passes";
@@ -31,6 +33,7 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
     prisma.activityLog.findMany({ where: { bookingId: b.id }, orderBy: { createdAt: "desc" }, take: 30, include: { staff: { select: { name: true } } } }),
   ]);
   const noEmail = b.email.endsWith("@noemail.local");
+  const refundDue = refundDueJmd(b.payments);
 
   return (
     <div>
@@ -40,8 +43,9 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
         </Link>
       </p>
       <PageHead kicker={`Booking · ${PASS_NAMES[b.passType]}`} title={`${b.ref}`}>
-        <StatusPill status={b.status} />
+        <StatusPill status={isExpiredUnpaid(b, (await getSettings()).holdMinutes) ? "expired_unpaid" : b.status} />
         <StatusPill status={b.source} />
+        {refundDue > 0 && <StatusPill status="refund_due" label={`Refund due ${formatJmd(refundDue)}`} />}
       </PageHead>
 
       <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
@@ -101,6 +105,11 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
             <td className="font-bold">{formatJmd(p.amountJmd)}</td>
             <td>
               <StatusPill status={p.status} />
+              {refundDueJmd([p]) > 0 && (
+                <div className="mt-1">
+                  <StatusPill status="refund_due" label="Refund due" />
+                </div>
+              )}
             </td>
           </tr>
         ))}

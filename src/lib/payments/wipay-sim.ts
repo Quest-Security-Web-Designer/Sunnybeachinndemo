@@ -2,7 +2,7 @@ import "server-only";
 import { prisma } from "../db";
 import { env } from "../env";
 import type { CreatePaymentInput, PaymentProvider } from "./types";
-import { simRef, simRefund, simSign, simStatus, simVerify } from "./sim-common";
+import { PAYMENT_LINK_EXPIRED, simPaymentExpired, simRef, simRefund, simSign, simStatus, simVerify } from "./sim-common";
 
 /**
  * SIMULATED WiPay (card) provider.
@@ -32,6 +32,7 @@ export const wipaySim: PaymentProvider = {
   getStatus: (ref) => simStatus("wipay", ref),
 
   async handleWebhook(req: Request) {
+    if (!env.demoMode) return null; // the simulator is off outside DEMO_MODE
     const url = new URL(req.url);
     const q = url.searchParams;
     const transactionId = q.get("transaction_id") ?? "";
@@ -57,17 +58,21 @@ export const WIPAY_TEST_CARDS = {
 
 /** Called by the simulated hosted card page. Decides approve/decline and returns the WiPay-style callback URL. */
 export async function wipaySimSubmit(ref: string, card: { number: string; expiry: string; cvv: string; name: string }) {
+  if (!env.demoMode) return { ok: false as const, error: "Transaction not found" };
   const t = await prisma.simTransaction.findUnique({ where: { ref } });
   if (!t || t.provider !== "wipay") return { ok: false as const, error: "Transaction not found" };
   if (t.status !== "pending") return { ok: false as const, error: "This transaction is already complete" };
+  if (await simPaymentExpired(t.paymentId)) return { ok: false as const, error: PAYMENT_LINK_EXPIRED };
   const digits = card.number.replace(/\D/g, "");
   const validShape = /^\d{13,19}$/.test(digits) && /^\d{2}\s*\/\s*\d{2}$/.test(card.expiry) && /^\d{3,4}$/.test(card.cvv) && card.name.trim().length > 1;
   const approved = validShape && luhn(digits) && !digits.endsWith("0002");
   const status = approved ? "approved" : "declined";
-  await prisma.simTransaction.update({
-    where: { ref },
+  // Guarded on status so two concurrent submits (approve + decline) can't both win: exactly one flips the record.
+  const won = await prisma.simTransaction.updateMany({
+    where: { ref, status: "pending" },
     data: { status, detail: { ...(t.detail as object), last4: digits.slice(-4), brand: digits.startsWith("5") ? "Mastercard" : "Visa", reason: approved ? null : validShape ? "Card declined by issuer" : "Invalid card details" } },
   });
+  if (won.count === 0) return { ok: false as const, error: "This transaction is already complete" };
   const cbStatus = approved ? "success" : "failed";
   const params = new URLSearchParams({
     status: cbStatus,

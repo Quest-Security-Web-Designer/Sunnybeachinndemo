@@ -5,7 +5,7 @@ import { api } from "@/lib/client";
 import { formatJmd } from "@/lib/money";
 import { formatJmTime } from "@/lib/time";
 import { Scanner } from "@/components/staff/Scanner";
-import { AccountCard, BlockPanel, METHOD_LABEL, errMsg } from "./bits";
+import { AccountCard, BlockPanel, ConnectionCheck, METHOD_LABEL, errMsg, isDroppedConnection, newRequestId, postIdempotent } from "./bits";
 import type { PosTheme } from "./theme";
 import type { PosAccount, PosLookupResponse, PosSaleResponse } from "./types";
 
@@ -56,6 +56,12 @@ export function ChargeSheet({
   const [busy, setBusy] = useState(false);
   const [ref, setRef] = useState("");
   const [error, setError] = useState<string | null>(null);
+  /** Connection dropped mid-sale: "checking" while re-sending automatically, "failed" once we've given up for now. */
+  const [conn, setConn] = useState<null | "checking" | "failed">(null);
+  // One idempotency key per charge sheet: every attempt of this sale (including automatic re-sends after a
+  // dropped connection) carries it, so the server records the sale at most once. Reset only after a receipt.
+  const requestId = useRef(newRequestId());
+  const lastBody = useRef<Record<string, unknown> | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const club = theme.venue === "CLUB_INN";
 
@@ -66,11 +72,11 @@ export function ChargeSheet({
   // Escape closes (except mid-request or on the receipt, which needs an explicit "New order").
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy && step.s !== "receipt") onClose();
+      if (e.key === "Escape" && !busy && !conn && step.s !== "receipt") onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, step.s, onClose]);
+  }, [busy, conn, step.s, onClose]);
 
   const lookup = useCallback(
     async (code: string) => {
@@ -99,18 +105,29 @@ export function ChargeSheet({
   }, [resumeCode, lookup]);
 
   async function sell(method: "credits" | OfflineMethod, code?: string) {
+    send({
+      outletId,
+      items: lines.map((l) => ({ menuItemId: l.id, qty: l.qty })),
+      method,
+      code: method === "credits" ? code : undefined,
+      ref: method === "credits" ? undefined : ref.trim() || undefined,
+      expectedTotalJmd: total,
+      clientRequestId: requestId.current,
+    });
+  }
+
+  /** Send (or re-send, unchanged) a sale. The same clientRequestId means it can never be recorded twice. */
+  async function send(body: Record<string, unknown> & { clientRequestId: string }) {
+    lastBody.current = body;
     setBusy(true);
     setError(null);
+    const code = typeof body.code === "string" ? body.code : undefined;
     try {
-      const r = await api<PosSaleResponse>("/api/pos/sale", {
-        outletId,
-        items: lines.map((l) => ({ menuItemId: l.id, qty: l.qty })),
-        method,
-        code: method === "credits" ? code : undefined,
-        ref: method === "credits" ? undefined : ref.trim() || undefined,
-        expectedTotalJmd: total,
-      });
+      const r = await postIdempotent<PosSaleResponse>("/api/pos/sale", body, () => setConn("checking"));
+      setConn(null);
       if (r.ok) {
+        requestId.current = newRequestId();
+        lastBody.current = null;
         setStep({ s: "receipt", sale: r });
         onSold();
         return;
@@ -121,6 +138,12 @@ export function ChargeSheet({
       }
       setStep({ s: "blocked", result: r.result, message: r.message, account: r.account, code });
     } catch (e) {
+      if (isDroppedConnection(e)) {
+        // Never tell staff to "try again": the sale may have gone through. Keep the same id and let them re-check.
+        setConn("failed");
+        return;
+      }
+      setConn(null);
       const msg = errMsg(e);
       // An item may have been switched off between the precheck and the sale: reload the menu.
       if (/menu/i.test(msg)) onMenuChanged(msg);
@@ -150,24 +173,31 @@ export function ChargeSheet({
         className={`flex max-h-full w-full max-w-5xl flex-col outline-none ${theme.sheet}`}
         data-testid="charge-sheet"
       >
-        <div className={`flex items-center justify-between gap-4 px-5 py-3 ${theme.sheetHead}`}>
-          <div>
-            <p className={`text-xs font-extrabold uppercase tracking-[0.25em] ${club ? "text-cyan" : "text-saffron"}`}>Order total</p>
-            <p className={`font-display text-5xl leading-none ${club ? "text-acid" : "text-saffron"}`} data-testid="charge-total">
+        {/* Phones: total + back on row 1, title on row 2 (compact). sm+: one row. */}
+        <div className={`grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-4 py-1.5 sm:flex sm:justify-between sm:px-5 sm:py-3 ${theme.sheetHead}`}>
+          <div className="min-w-0">
+            <p className={`text-[11px] font-extrabold uppercase leading-tight tracking-[0.25em] sm:text-xs ${club ? "text-cyan" : "text-saffron"}`}>Order total</p>
+            <p className={`font-display text-4xl leading-none sm:text-5xl ${club ? "text-acid" : "text-saffron"}`} data-testid="charge-total">
               {formatJmd(step.s === "receipt" ? step.sale.totalJmd : total)}
             </p>
           </div>
-          <h2 id="charge-title" className={`text-right font-display text-3xl sm:text-4xl ${club ? "neon-cyan" : "text-cream"}`}>
+          <h2
+            id="charge-title"
+            className={`order-last col-span-2 truncate font-display text-2xl leading-none sm:order-none sm:leading-tight sm:min-w-0 sm:text-right sm:text-4xl ${club ? "neon-cyan" : "text-cream"}`}
+          >
             {headTitle}
           </h2>
           {step.s !== "receipt" && (
-            <button type="button" onClick={onClose} disabled={busy} className="poster-btn min-h-12 bg-white px-4 text-ink" aria-label="Close and go back to the order">
+            <button type="button" onClick={onClose} disabled={busy || !!conn} className="poster-btn min-h-12 shrink-0 bg-white px-4 text-ink" aria-label="Close and go back to the order">
               ✕ Back
             </button>
           )}
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          {conn && step.s !== "receipt" && (
+            <ConnectionCheck what="sale" failed={conn === "failed"} busy={busy} onCheckAgain={() => lastBody.current && void send(lastBody.current as Record<string, unknown> & { clientRequestId: string })} />
+          )}
           {error && (
             <p role="alert" className="mb-4 border-[3px] border-ink bg-coral px-4 py-3 font-bold text-white">
               {error}
@@ -249,10 +279,10 @@ export function ChargeSheet({
                     placeholder={step.method === "card" ? "e.g. 004521" : step.method === "lynk" ? "e.g. LYNK-7Q2…" : ""}
                   />
                 </label>
-                <button type="submit" disabled={busy} data-testid="confirm-pay" className={`poster-btn min-h-20 text-3xl ${theme.charge}`}>
+                <button type="submit" disabled={busy || !!conn} data-testid="confirm-pay" className={`poster-btn min-h-20 text-3xl ${theme.charge}`}>
                   {busy ? "Recording…" : step.method === "cash" ? `Cash received · ${formatJmd(total)}` : `${METHOD_LABEL[step.method]} approved · record sale`}
                 </button>
-                <button type="button" disabled={busy} onClick={() => setStep({ s: "choose" })} className={`poster-btn min-h-12 text-lg ${theme.ghost}`}>
+                <button type="button" disabled={busy || !!conn} onClick={() => setStep({ s: "choose" })} className={`poster-btn min-h-12 text-lg ${theme.ghost}`}>
                   ← Other payment method
                 </button>
               </form>
@@ -261,7 +291,7 @@ export function ChargeSheet({
 
           {step.s === "scan" && (
             <div className="grid gap-5 md:grid-cols-[1.2fr_1fr]">
-              <Scanner label="Scan guest QR / wristband" tone={theme.scannerTone} onScan={(c) => void lookup(c)} paused={busy} />
+              <Scanner label="Scan guest QR / wristband" tone={theme.scannerTone} onScan={(c) => void lookup(c)} paused={busy} autoStart="remember" rememberKey="pos-credits" />
               <div className="grid content-start gap-4">
                 <OrderMini lines={lines} club={club} />
                 <p className={`text-base font-bold ${theme.muted}`}>Scan the booking QR (phone or printout) or the guest&apos;s wristband. You&apos;ll see their name and balance before anything is charged.</p>
@@ -277,7 +307,7 @@ export function ChargeSheet({
               theme={theme}
               account={step.account}
               total={total}
-              busy={busy}
+              busy={busy || !!conn}
               onConfirm={() => void sell("credits", step.code)}
               onRescan={() => setStep({ s: "scan" })}
               onOther={() => setStep({ s: "choose" })}

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { SignOutButton } from "@/components/staff/SignOutButton";
+import { AdminNav } from "@/components/admin/AdminNav";
 import { requirePageUser } from "@/lib/auth";
 import { REPORT_ROLES, ROLE_LABELS } from "@/lib/roles";
 
@@ -27,23 +28,17 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <Link href="/admin" className="font-display text-2xl text-sun">
             SUNNY BEACH INN · ADMIN
           </Link>
-          <div className="flex items-center gap-3 text-sm font-bold">
-            <span>
+          <div className="flex flex-wrap items-center gap-3 text-sm font-bold">
+            <span className="hidden sm:inline">
               {user.name} · {ROLE_LABELS[user.role]}
             </span>
-            <Link href="/staff" className="border-2 border-white px-3 py-1">
+            <Link href="/staff" className="inline-flex min-h-11 items-center border-2 border-white px-3">
               Staff apps
             </Link>
-            <SignOutButton className="border-2 border-ink bg-sun px-3 py-1 text-ink" />
+            <SignOutButton className="inline-flex min-h-11 items-center border-2 border-ink bg-sun px-3 text-ink" />
           </div>
         </div>
-        <nav className="flex gap-1 overflow-x-auto bg-ink px-2">
-          {NAV.filter((n) => n.roles.includes(user.role)).map((n) => (
-            <Link key={n.href} href={n.href} className="whitespace-nowrap px-3 py-2 font-display text-lg text-sand hover:bg-coral hover:text-ink">
-              {n.label}
-            </Link>
-          ))}
-        </nav>
+        <AdminNav items={NAV.filter((n) => n.roles.includes(user.role)).map(({ href, label }) => ({ href, label }))} />
       </header>
       <main className="mx-auto max-w-7xl p-4">{children}</main>
     </div>

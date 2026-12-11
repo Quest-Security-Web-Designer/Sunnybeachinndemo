@@ -1,21 +1,38 @@
 import "server-only";
-import type { BookingSource, PassType } from "@prisma/client";
+import type { BookingSource, PassType, Prisma } from "@prisma/client";
 import { prisma, serializableTx, type Tx } from "./db";
 import { logActivity } from "./activity";
 import { assertCapacity, CapacityError, lockDate } from "./capacity";
 import { env } from "./env";
 import { appendLedger } from "./ledger";
 import { BEACH_MAX_PER_BOOKING, MANUAL_MAX_PER_BOOKING, PASS_NAMES, quotePass } from "./passes";
-import { getProvider } from "./payments/registry";
+import { getProvider, providerNotConfigured } from "./payments/registry";
+import { PAYMENT_GRACE_MINUTES, paymentDeadline, paymentDeadlinePassed } from "./payments/sim-common";
 import type { SessionUser } from "./roles";
 import { getSettings } from "./settings";
-import { addDays, creditExpiryInstant, dateToDb, isDateString, jmDateString } from "./time";
+import { addDays, creditExpiryInstant, dateToDb, formatHhmm, isDateString, jmDateString } from "./time";
 import { newAccountToken, newBookingRef, newViewKey } from "./tokens";
 import { sendBookingConfirmation } from "./email";
+import { formatJmd } from "./money";
 
 export { CapacityError };
 
 export class BookingInputError extends Error {}
+
+/** Too many people are holding unpaid spots on this date right now. */
+export class HoldsBusyError extends BookingInputError {
+  constructor() {
+    super("Lots of people are booking this day right now. Please try again in a few minutes, or WhatsApp us.");
+  }
+}
+
+/** Share of a day's capacity that unpaid holds (pending payment) may take at once. */
+export const HELD_HEADS_SHARE = 0.25;
+
+/** Max people in unpaid holds per date: 25% of capacity, but always room for one maximum-size online booking. */
+export function heldHeadsCap(dailyCapacity: number): number {
+  return Math.max(BEACH_MAX_PER_BOOKING, Math.ceil(dailyCapacity * HELD_HEADS_SHARE));
+}
 
 export type CheckoutInput = {
   passType: PassType;
@@ -73,6 +90,9 @@ function assertCreditsNotExpired(visitDate: string, creditsJmd: number, creditEx
  */
 export async function startCheckout(input: CheckoutInput): Promise<{ bookingRef: string; viewKey: string; redirectUrl: string }> {
   const settings = await getSettings();
+  if (providerNotConfigured(input.provider)) {
+    throw new BookingInputError("Online payment isn't available right now (payment provider not configured). Please WhatsApp us to book.");
+  }
   const provider = getProvider(input.provider);
   if (!provider || !settings.enabledProviders.includes(provider.id)) throw new BookingInputError("That payment method isn't available right now.");
   const q = quotePass(settings, input);
@@ -93,6 +113,9 @@ export async function startCheckout(input: CheckoutInput): Promise<{ bookingRef:
     if (mine + quote.headcount > BEACH_MAX_PER_BOOKING) {
       throw new BookingInputError("You already have a booking awaiting payment for that date. Finish paying for it, or wait a few minutes for it to lapse.");
     }
+    // Unpaid holds may only ever take a slice of a day, so throwaway contacts can't sell a date out for free.
+    const heldHeads = held.reduce((n, h) => n + h.headcount, 0);
+    if (heldHeads + quote.headcount > heldHeadsCap(settings.dailyCapacity)) throw new HoldsBusyError();
     await assertCapacity(tx, input.visitDate, quote.headcount, settings.dailyCapacity);
     const booking = await tx.booking.create({
       data: {
@@ -178,6 +201,18 @@ export async function applyPaymentResult(paymentId: string, status: "pending" | 
       if (visit < jmDateString()) throw new LateRefund("past_date", "The payment completed after the visit date");
       // If the hold lapsed (or the booking was marked failed) before the money arrived, re-check capacity.
       const holdLapsed = booking.status !== "pending_payment" || !booking.holdExpiresAt || booking.holdExpiresAt.getTime() < Date.now();
+      // Past the hard payment deadline (hold + grace) the old price/credits are no longer guaranteed: only honour the
+      // payment if today's quote for the same pass is identical, so nobody can lock a price and pay days later.
+      if (holdLapsed && pastPaymentDeadline(booking, settings.holdMinutes)) {
+        const q = quotePass(settings, { passType: booking.passType, headcount: booking.headcount, adults: booking.adults, children: booking.children });
+        if (!q.ok || q.quote.amountJmd !== booking.amountJmd || q.quote.creditsJmd !== booking.creditsJmd) {
+          throw new LateRefund("expired", "The payment completed after the booking expired and the price has changed");
+        }
+      }
+      // A pass with credits for today, paid after today's credit expiry: the credits would be dead on arrival.
+      if (booking.creditsJmd > 0 && visit === jmDateString() && todayCreditsExpired(settings.creditExpiryTime)) {
+        throw new LateRefund("credits_expired", `Today's pass credits expired at ${formatHhmm(settings.creditExpiryTime)} before your payment completed`);
+      }
       if (holdLapsed) {
         await lockDate(tx, visit);
         try {
@@ -213,17 +248,32 @@ export async function applyPaymentResult(paymentId: string, status: "pending" | 
   return ret(fresh.status);
 }
 
-/** Money arrived for a booking we can't honour (sold out, cancelled, or after the visit date). */
+/** Money arrived for a booking we can't honour (sold out, cancelled, expired, or after the visit date). */
 class LateRefund extends Error {
-  constructor(public kind: "sold_out" | "cancelled" | "past_date", public reason: string) {
+  constructor(public kind: "sold_out" | "cancelled" | "past_date" | "expired" | "credits_expired", public reason: string) {
     super(reason);
   }
 }
 
+/** Hard payment deadline: the capacity hold plus PAYMENT_GRACE_MINUTES. Unpaid bookings past it are expired. */
+export function pastPaymentDeadline(b: { holdExpiresAt: Date | null; createdAt: Date }, holdMinutes: number, now: Date = new Date()): boolean {
+  const hold = b.holdExpiresAt ?? new Date(b.createdAt.getTime() + holdMinutes * 60_000);
+  return paymentDeadlinePassed(hold, now);
+}
+
+/** An unpaid online booking whose payment deadline has passed: shown as "Expired"; it can't be paid any more. */
+export function isExpiredUnpaid(b: { status: string; source?: string; holdExpiresAt: Date | null; createdAt: Date }, holdMinutes: number, now: Date = new Date()): boolean {
+  return b.status === "pending_payment" && pastPaymentDeadline(b, holdMinutes, now);
+}
+
+export { PAYMENT_GRACE_MINUTES, paymentDeadline };
+
 const LATE_REFUND_NOTE: Record<LateRefund["kind"], string> = {
+  expired: "the booking had expired (payment deadline passed) before payment completed",
   sold_out: "the date sold out while payment was pending",
   cancelled: "the booking had been cancelled before payment completed",
   past_date: "payment completed after the visit date",
+  credits_expired: "payment completed after today's credit expiry, so the pass credits could not be used",
 };
 
 /**
@@ -354,8 +404,38 @@ export async function cancelBooking(input: { staff: SessionUser; bookingId: stri
   return prisma.$transaction(async (tx) => {
     const b = await tx.booking.findUniqueOrThrow({ where: { id: input.bookingId } });
     if (b.status === "cancelled") return b;
-    const updated = await tx.booking.update({ where: { id: b.id }, data: { status: "cancelled", holdExpiresAt: null, notes: [b.notes, `Cancelled: ${input.reason}`].filter(Boolean).join("\n").slice(0, 1000) } });
-    await logActivity(tx, { action: "booking_cancel", staffId: input.staff.id, bookingId: b.id, details: { reason: input.reason } });
+    // Money already taken online is owed back: flag each succeeded online payment for a manual refund (shown as
+    // "Refund due" on the admin booking pages and to the guest), and note the amount in the activity entry.
+    const paid = await tx.payment.findMany({ where: { bookingId: b.id, kind: "booking", status: "succeeded", provider: { in: [...ONLINE_PROVIDERS] } } });
+    let refundDue = 0;
+    for (const p of paid) {
+      const meta = p.meta && typeof p.meta === "object" && !Array.isArray(p.meta) ? (p.meta as Prisma.JsonObject) : {};
+      if (meta.needsManualRefund) {
+        refundDue += p.amountJmd;
+        continue;
+      }
+      await tx.payment.update({ where: { id: p.id }, data: { meta: { ...meta, needsManualRefund: true, adminCancel: true, reason: `Cancelled by staff: ${input.reason}`.slice(0, 300) } } });
+      refundDue += p.amountJmd;
+    }
+    const note = refundDue > 0 ? `Cancelled: ${input.reason} (refund due ${formatJmd(refundDue)})` : `Cancelled: ${input.reason}`;
+    const updated = await tx.booking.update({ where: { id: b.id }, data: { status: "cancelled", holdExpiresAt: null, notes: [b.notes, note].filter(Boolean).join("\n").slice(0, 1000) } });
+    await logActivity(tx, {
+      action: "booking_cancel",
+      staffId: input.staff.id,
+      bookingId: b.id,
+      ...(refundDue > 0 ? { amountJmd: refundDue } : {}),
+      details: { reason: input.reason, ...(refundDue > 0 ? { refundDue: `REFUND DUE ${formatJmd(refundDue)} (manual, ${paid.map((p) => p.provider).join(" + ")})` } : {}) },
+    });
     return updated;
   });
+}
+
+/** Online providers whose captured payments must be refunded when a booking is cancelled. */
+const ONLINE_PROVIDERS = ["wipay", "lynk"] as const;
+
+/** Total still owed back to the guest: succeeded booking payments flagged needsManualRefund. */
+export function refundDueJmd(payments: { kind: string; status: string; amountJmd: number; meta: unknown }[]): number {
+  return payments
+    .filter((p) => p.kind === "booking" && p.status === "succeeded" && !!(p.meta as { needsManualRefund?: boolean } | null)?.needsManualRefund)
+    .reduce((n, p) => n + p.amountJmd, 0);
 }

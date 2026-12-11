@@ -3,9 +3,10 @@ import type { ReactNode } from "react";
 import { requirePageUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { formatJmd } from "@/lib/money";
-import { ACTIVITY_ACTIONS, fetchActivity, fetchScans, filtersToQuery, LOG_PAGE_SIZE, parseLogFilters, SCAN_ACTIONS, SCAN_RESULTS } from "@/lib/reports";
+import { ACTIVITY_ACTIONS, activityWhere, fetchActivity, fetchScans, filtersToQuery, LOG_PAGE_SIZE, parseLogFilters, SCAN_ACTIONS, SCAN_RESULTS } from "@/lib/reports";
 import { isAdmin, REPORT_ROLES } from "@/lib/roles";
 import { formatJmDate, formatJmTime } from "@/lib/time";
+import { deviceLabel } from "@/lib/activity-format";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Activity · Admin" };
@@ -17,6 +18,8 @@ const ACTION_LABEL: Record<string, string> = {
   refund: "Refund",
   adjustment: "Adjustment",
   check_in: "Check-in",
+  offline_double_admit: "Offline DOUBLE ADMIT",
+  offline_double_admit_ack: "Double admit acknowledged",
   wristband_link: "Wristband link",
   wristband_deactivate: "Wristband off",
   booking_create: "Booking created",
@@ -40,6 +43,8 @@ const ACTION_TONE: Record<string, string> = {
   refund: "bg-coral text-white",
   adjustment: "bg-coral text-white",
   check_in: "bg-teal text-white",
+  offline_double_admit: "bg-chili text-white",
+  offline_double_admit_ack: "bg-sand",
   wristband_link: "bg-teal text-white",
   wristband_deactivate: "bg-ink text-white",
   expiry_run: "bg-ink text-sun",
@@ -68,6 +73,12 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const myOutlet = !admin && user.outletId ? await prisma.outlet.findUnique({ where: { id: user.outletId }, select: { name: true } }) : null;
 
   const data = tab === "scans" ? await fetchScans(user, f) : await fetchActivity(user, f);
+  // Top-ups filter: per-staff totals for the range, so the owner can reconcile each till's cash/card against them.
+  const topUpByStaff =
+    tab === "activity" && f.action === "top_up"
+      ? await prisma.activityLog.groupBy({ by: ["staffId"], where: await activityWhere(user, f), _sum: { amountJmd: true }, _count: { _all: true }, orderBy: { _sum: { amountJmd: "desc" } } })
+      : [];
+  const staffName = new Map(staff.map((s) => [s.id, s.name]));
   const pages = Math.max(1, Math.ceil(data.total / LOG_PAGE_SIZE));
   const qs = (extra: Record<string, string | number | undefined>) => filtersToQuery(f, { tab: tab === "scans" ? "scans" : undefined, ...extra });
 
@@ -168,6 +179,24 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         {data.total.toLocaleString("en-JM")} {tab === "scans" ? "scans" : "entries"} · {formatJmDate(f.from, { day: "numeric", month: "short" })} – {formatJmDate(f.to, { day: "numeric", month: "short", year: "numeric" })} · times are Jamaica time
       </p>
 
+      {topUpByStaff.length > 0 && (
+        <section className="poster-card bg-turquoise p-3" aria-label="Top-ups by staff" data-testid="topup-by-staff">
+          <h2 className="font-display text-2xl">Top-ups by staff</h2>
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {topUpByStaff.map((g) => (
+              <li key={g.staffId ?? "none"}>
+                <Link
+                  href={`/admin/activity?${filtersToQuery({ ...f, staffId: g.staffId ?? undefined, page: 1 })}`}
+                  className="inline-block border-[3px] border-ink bg-white px-3 py-1.5 text-sm font-bold hover:bg-sun"
+                >
+                  {(g.staffId && staffName.get(g.staffId)) ?? "Unknown"} · {g._count._all} · <span className="font-extrabold">{formatJmd(g._sum.amountJmd ?? 0)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <div className="poster-card overflow-x-auto bg-white">
         {tab === "activity" ? <ActivityTable rows={(data as Awaited<ReturnType<typeof fetchActivity>>).rows} admin={admin} /> : <ScanTable rows={(data as Awaited<ReturnType<typeof fetchScans>>).rows} admin={admin} />}
       </div>
@@ -240,7 +269,7 @@ function ActivityTable({ rows, admin }: { rows: Awaited<ReturnType<typeof fetchA
     <table className="w-full min-w-[60rem] border-collapse">
       <thead>
         <tr>
-          {["Time", "Action", "Staff", "Outlet", "Guest / booking", "Amount", "Method", "Device", "Details"].map((h) => (
+          {["Time", "Action", "Staff", "Outlet", "Guest / booking", "Amount", "Method", "Tablet", "Details"].map((h) => (
             <th key={h} scope="col" className={th}>
               {h}
             </th>
@@ -263,8 +292,8 @@ function ActivityTable({ rows, admin }: { rows: Awaited<ReturnType<typeof fetchA
             </td>
             <td className={`${td} whitespace-nowrap text-right font-extrabold ${r.amountJmd != null && r.amountJmd < 0 ? "text-chili" : ""}`}>{r.amountJmd != null ? formatJmd(r.amountJmd) : ""}</td>
             <td className={td}>{r.method ? METHOD_LABEL[r.method] ?? r.method : ""}</td>
-            <td className={`${td} font-mono text-xs`}>{r.deviceId ?? ""}</td>
-            <td className={`${td} max-w-[22rem] text-xs`}>{r.details}</td>
+            <td className={`${td} whitespace-nowrap text-xs font-bold`} title={r.deviceId ?? undefined}>{deviceLabel(r.deviceId)}</td>
+            <td className={`${td} max-w-[26rem] text-xs`}>{r.details}</td>
           </tr>
         ))}
       </tbody>

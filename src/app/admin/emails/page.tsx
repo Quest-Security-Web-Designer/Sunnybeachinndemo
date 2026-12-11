@@ -9,9 +9,10 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Emails · Admin" };
 
 const STATUS_TONE: Record<string, string> = { sent: "bg-turquoise text-ink", logged: "bg-sun text-ink", failed: "bg-coral text-white" };
+const STATUS_WORD: Record<string, string> = { sent: "sent", logged: "preview", failed: "failed" };
 const STATUS_HELP: Record<string, string> = {
-  sent: "Delivered to Resend",
-  logged: "Logged only (no RESEND_API_KEY)",
+  sent: "Sent to the guest",
+  logged: "Preview only – not sent",
   failed: "Sending failed",
 };
 
@@ -37,25 +38,31 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-extrabold uppercase tracking-[0.25em] text-coral">Booking confirmations · outbox</p>
-          <h1 className="font-display text-6xl">Emails</h1>
+          <h1 className="font-display text-5xl sm:text-6xl">Emails</h1>
         </div>
         <div className="flex flex-wrap gap-2">
           {(["sent", "logged", "failed"] as const).map((s) => (
             <span key={s} className={`border-[3px] border-ink px-3 py-1 font-display text-xl ${STATUS_TONE[s]}`}>
-              {counts.find((c) => c.status === s)?._count._all ?? 0} {s}
+              {counts.find((c) => c.status === s)?._count._all ?? 0} {STATUS_WORD[s]}
             </span>
           ))}
         </div>
       </div>
 
       {!env.resendKey && (
-        <p className="poster-card bg-sun px-4 py-3 text-sm font-bold">
-          RESEND_API_KEY is not set, so confirmation emails are <span className="underline">logged here instead of sent</span>. Open one to see exactly what the guest would receive.
-        </p>
+        <div className="poster-card bg-sun px-4 py-3 text-sm font-bold">
+          <p>
+            Emails are in preview mode – <span className="underline">nothing is sent to guests yet</span>. Open one to see exactly what the guest would receive.
+          </p>
+          <details className="mt-1 text-xs font-semibold">
+            <summary className="cursor-pointer font-extrabold uppercase tracking-wider">Technical</summary>
+            <p className="mt-1">No RESEND_API_KEY is configured, so messages are stored here instead of being delivered.</p>
+          </details>
+        </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(20rem,26rem)_1fr]">
-        <section className="poster-card flex max-h-[80vh] flex-col bg-white">
+      <div className="grid gap-5 lg:grid-cols-[minmax(20rem,26rem)_minmax(0,1fr)]">
+        <section className="poster-card flex max-h-[60vh] min-w-0 flex-col bg-white lg:max-h-[80vh]">
           <form action="/admin/emails" method="get" className="flex gap-2 border-b-[3px] border-ink bg-ink p-2">
             <label className="sr-only" htmlFor="email-q">
               Search emails
@@ -69,10 +76,10 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
               const active = r.id === selected?.id;
               return (
                 <li key={r.id} className="border-b-2 border-ink/15">
-                  <Link href={`/admin/emails?id=${r.id}${q ? `&q=${encodeURIComponent(q)}` : ""}`} aria-current={active ? "true" : undefined} className={`block px-3 py-2 ${active ? "bg-sun" : "hover:bg-sand"}`}>
+                  <Link href={`/admin/emails?id=${r.id}${q ? `&q=${encodeURIComponent(q)}` : ""}#preview`} aria-current={active ? "true" : undefined} className={`block px-3 py-2 ${active ? "bg-sun" : "hover:bg-sand"}`}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-extrabold">{r.to}</span>
-                      <span className={`shrink-0 border-2 border-ink px-1.5 text-[10px] font-extrabold uppercase ${STATUS_TONE[r.status] ?? "bg-white"}`}>{r.status}</span>
+                      <span className={`shrink-0 border-2 border-ink px-1.5 text-[10px] font-extrabold uppercase ${STATUS_TONE[r.status] ?? "bg-white"}`}>{STATUS_WORD[r.status] ?? r.status}</span>
                     </div>
                     <div className="truncate text-sm">{r.subject}</div>
                     <div className="text-xs font-bold text-ink/60">
@@ -86,18 +93,18 @@ export default async function EmailsPage({ searchParams }: { searchParams: Promi
           </ul>
         </section>
 
-        <section className="poster-card flex min-h-[70vh] flex-col bg-white">
+        <section id="preview" className="poster-card flex min-h-[70vh] min-w-0 scroll-mt-4 flex-col bg-white">
           {selected ? (
             <>
               <div className="space-y-1 border-b-[3px] border-ink bg-ink px-4 py-3 text-sand">
-                <p className="font-display text-2xl text-sun">{selected.subject}</p>
-                <p className="text-sm">
+                <p className="break-words font-display text-2xl text-sun">{selected.subject}</p>
+                <p className="break-words text-sm">
                   <span className="font-extrabold uppercase">To:</span> {selected.to} · <span className="font-extrabold uppercase">When:</span> {formatJmDateTime(selected.createdAt)}
                 </p>
                 <p className="text-sm">
-                  <span className={`mr-2 border-2 border-sand px-1.5 text-xs font-extrabold uppercase ${STATUS_TONE[selected.status] ?? ""}`}>{selected.status}</span>
+                  <span className={`mr-2 border-2 border-sand px-1.5 text-xs font-extrabold uppercase ${STATUS_TONE[selected.status] ?? ""}`}>{STATUS_WORD[selected.status] ?? selected.status}</span>
                   {STATUS_HELP[selected.status] ?? ""}
-                  {selected.providerId ? ` · Resend id ${selected.providerId}` : ""}
+                  {selected.providerId ? ` · Ref ${selected.providerId}` : ""}
                   {selected.booking && (
                     <>
                       {" · "}

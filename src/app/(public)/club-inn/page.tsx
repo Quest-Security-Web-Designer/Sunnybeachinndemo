@@ -91,7 +91,6 @@ export default async function ClubInnPage() {
               <p className="mt-2 font-semibold">
                 Day-pass credits are for daytime. Evening club purchases are paid by card, Lynk or cash. Card and Lynk are quickest.
               </p>
-              <AgeNotice className="mt-4 text-club" />
             </div>
           </div>
         </div>

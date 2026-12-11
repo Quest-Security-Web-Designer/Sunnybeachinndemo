@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { assertSameOrigin, parseJson, route } from "@/lib/api";
-import { HttpError } from "@/lib/auth";
+import { HttpError } from "@/lib/http-error";
+import { env } from "@/lib/env";
 import { wipaySimSubmit } from "@/lib/payments/wipay-sim";
 import { limitOrThrow, loadSimCheckout, reqIp, safeKeyEq, toAppPath } from "@/components/checkout/server";
 
@@ -21,6 +22,8 @@ const Body = z.object({
  * (only last 4 + brand inside the simulator record).
  */
 export const POST = route(async (req: Request) => {
+  // The simulator approves payments for free: it only exists in DEMO_MODE.
+  if (!env.demoMode) throw new HttpError(404, "Not found.");
   assertSameOrigin(req);
   await limitOrThrow(`wipay-sim:${reqIp(req)}`, 20, 600);
   const b = await parseJson(req, Body);

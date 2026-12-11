@@ -3,9 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import QRCode from "qrcode";
 import { prisma } from "@/lib/db";
-import { INN, MARHABA } from "@/lib/business";
+import { DIRECTIONS_URL, INN, MARHABA, calendarUrl } from "@/lib/business";
 import { formatJmd } from "@/lib/money";
-import { PASS_NAMES, passIncludes } from "@/lib/passes";
+import { PASS_NAMES, PASS_SLUGS, passIncludes } from "@/lib/passes";
+import { isExpiredUnpaid } from "@/lib/bookings";
 import { getSettings } from "@/lib/settings";
 import { dbToDate, formatHhmm, formatJmDate, formatJmDateTime } from "@/lib/time";
 import { qrUrl } from "@/lib/tokens";
@@ -57,6 +58,28 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
   const lastPayment = b.payments[0];
   const people = b.passType === "BEACH" ? `${b.adults} aged 12+${b.children ? ` · ${b.children} under 12` : ""}` : `${b.headcount} ${b.headcount === 1 ? "person" : "people"}`;
 
+  if (isExpiredUnpaid(b, settings.holdMinutes)) {
+    const again = `/book?pass=${PASS_SLUGS[b.passType]}&date=${visit}`;
+    return (
+      <StatusShell tone="bg-sand" title="This booking expired" kicker={b.ref}>
+        <p className="text-lg font-bold">The payment wasn&apos;t completed in time, so your spot was released and nothing was charged.</p>
+        <div className="mt-4 border-[3px] border-ink bg-white p-3 text-sm font-bold">
+          {PASS_NAMES[b.passType]} · {dateLong} · {people}
+        </div>
+        <Link href={again} className="poster-btn mt-5 w-full bg-coral text-white sm:w-auto" data-testid="book-again">
+          Book again · same pass and day →
+        </Link>
+        <p className="mt-5 text-sm">
+          Questions? WhatsApp us on{" "}
+          <a href={INN.whatsappUrl} className="font-extrabold text-teal underline">
+            {INN.phone}
+          </a>
+          .
+        </p>
+      </StatusShell>
+    );
+  }
+
   if (b.status === "pending_payment") {
     const cont = lastPayment?.status === "pending" && lastPayment.providerRef ? payPath(lastPayment.provider, lastPayment.providerRef, b.viewKey) : null;
     return (
@@ -105,14 +128,18 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
 
   if (b.status === "cancelled" || !b.account) {
     const refundedPay = b.payments.find((p) => p.kind === "booking" && p.status === "refunded");
-    const refundDue = b.payments.some((p) => p.kind === "booking" && p.status === "succeeded" && (p.meta as { needsManualRefund?: boolean } | null)?.needsManualRefund);
+    const duePay = b.payments.find((p) => p.kind === "booking" && p.status === "succeeded" && (p.meta as { needsManualRefund?: boolean } | null)?.needsManualRefund);
+    const refundDue = !!duePay;
+    const staffCancelled = !!(duePay?.meta as { adminCancel?: boolean } | null)?.adminCancel;
     const refundReason = (refundedPay?.meta as { reason?: string } | null)?.reason;
     return (
       <StatusShell tone="bg-ink text-sand" title="Booking cancelled" kicker={b.ref}>
         <p className="text-lg font-bold">
           {refundedPay
             ? `${refundReason ?? "This booking could not be completed"}, so your payment has been refunded in full.`
-            : refundDue
+            : refundDue && staffCancelled
+              ? `This booking has been cancelled and its QR code no longer works. Your payment of ${formatJmd(duePay!.amountJmd)} will be refunded; our team will contact you.`
+              : refundDue
               ? "This booking could not be completed after your payment went through. Your refund is in progress and our team will contact you."
               : "This booking has been cancelled and its QR code no longer works."}
         </p>
@@ -143,7 +170,7 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
       <section className="sunburst relative overflow-hidden border-b-[3px] border-ink bg-coral px-4 pb-10 pt-8 text-white print:bg-white print:text-ink">
         <div className="mx-auto max-w-3xl">
           <p className="text-xs font-extrabold uppercase tracking-[0.3em]">Booking {b.ref}</p>
-          <h1 className="mt-2 font-display text-7xl leading-[0.82] [text-shadow:4px_4px_0_#0a0a0a] sm:text-8xl print:[text-shadow:none]">
+          <h1 className="mt-2 font-display text-7xl leading-[0.9] tracking-[0.02em] [text-shadow:4px_4px_0_#0a0a0a] sm:text-8xl print:[text-shadow:none]">
             You&apos;re
             <br />
             booked!
@@ -267,9 +294,23 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
               </a>
             </li>
           </ul>
-          <a href={INN.whatsappUrl} className="no-print poster-btn mt-5 w-full bg-[#25D366] text-ink sm:w-auto">
-            WhatsApp us
-          </a>
+          <div className="no-print mt-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+            <a href={DIRECTIONS_URL} target="_blank" rel="noopener noreferrer" className="poster-btn w-full bg-sun sm:w-auto" data-testid="directions-link">
+              Get directions
+            </a>
+            <a
+              href={calendarUrl(visit, `${INN.name}: ${PASS_NAMES[b.passType]} (${b.ref})`, "Show your gate QR on arrival.")}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="poster-btn w-full bg-white sm:w-auto"
+              data-testid="calendar-link"
+            >
+              Add to calendar
+            </a>
+            <a href={INN.whatsappUrl} className="poster-btn w-full bg-[#25D366] text-ink sm:w-auto">
+              WhatsApp us
+            </a>
+          </div>
         </section>
       </div>
     </div>

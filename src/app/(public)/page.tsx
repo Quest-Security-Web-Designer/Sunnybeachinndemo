@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 const AMENITY_IMAGE = {
   beach: IMAGES.beachPier,
-  pier: IMAGES.beachPier,
+  pier: IMAGES.pier,
   terrace: IMAGES.terrace,
   lounge: IMAGES.lobby,
   games: IMAGES.gamesRoom,
@@ -34,9 +34,9 @@ export default async function HomePage() {
             </p>
             <h1 className="mt-5 font-display text-[3.6rem] leading-[0.9] text-ink sm:text-8xl lg:text-[6.4rem]">
               <span className="block">Sunny Days,</span>
-              <span className="block text-coral [text-shadow:4px_4px_0_#0a0a0a]">Irie Nights</span>
-              <span className="mt-2 block">
-                <span className="box-decoration-clone bg-ink px-2 leading-[1.08] text-sun">At Sunny Beach</span>
+              <span className="block leading-[0.95] text-coral [text-shadow:4px_4px_0_#0a0a0a]">Irie Nights</span>
+              <span className="mt-4 block sm:mt-5">
+                <span className="inline-block whitespace-nowrap bg-ink px-3 pb-1 pt-2 text-[0.62em] leading-none text-sun">At Sunny Beach</span>
               </span>
             </h1>
             <p className="mt-7 max-w-md text-lg font-bold leading-snug">
@@ -72,52 +72,6 @@ export default async function HomePage() {
         </p>
       </div>
 
-      {/* THE INN */}
-      <section id="inn" className="scroll-mt-32 border-b-[3px] border-ink bg-sand">
-        <div className="mx-auto max-w-6xl px-4 py-14">
-          <SectionHead kicker="The Inn" title="Beachfront at Cutlass Bay" sub={`${INN.locationNote}. Lie back on the sand, walk the pier, rally on the red clay.`} />
-          <ul className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {INN.amenities.map((a, i) => {
-              const img = AMENITY_IMAGE[a.key];
-              return (
-                <li key={a.key} className={`poster-card flex flex-col ${AMENITY_BG[i % AMENITY_BG.length]}`}>
-                  <img src={img.src} alt={img.alt} width={1200} height={800} loading="lazy" className="block aspect-[3/2] w-full border-b-[3px] border-ink object-cover" />
-                  <div className="p-4">
-                    <h3 className="font-display text-3xl">{a.title}</h3>
-                    <p className="mt-1 font-semibold">{a.text}</p>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-
-          {/* ROOMS */}
-          <div className="poster-card mt-12 grid overflow-hidden bg-teal text-white md:grid-cols-[1fr_auto]">
-            <div className="halftone-light p-6 md:p-8">
-              <p className="text-xs font-extrabold uppercase tracking-[0.25em] text-sun">Stay the night</p>
-              <h3 className="mt-2 font-display text-5xl md:text-6xl">Ocean-view rooms</h3>
-              <p className="mt-3 max-w-xl text-lg font-bold">Single and Double rooms looking out over the bay, with A/C and Wi-Fi.</p>
-              <dl className="mt-5 flex flex-wrap gap-3">
-                <div className="border-[3px] border-ink bg-sun px-3 py-2 text-ink">
-                  <dt className="text-xs font-extrabold uppercase tracking-wider">Check-in</dt>
-                  <dd className="font-display text-3xl">{INN.checkIn}</dd>
-                </div>
-                <div className="border-[3px] border-ink bg-white px-3 py-2 text-ink">
-                  <dt className="text-xs font-extrabold uppercase tracking-wider">Check-out</dt>
-                  <dd className="font-display text-3xl">{INN.checkOut}</dd>
-                </div>
-              </dl>
-            </div>
-            <div className="flex items-center border-t-[3px] border-ink bg-coral p-6 md:border-l-[3px] md:border-t-0 md:p-8">
-              <a href={INN.roomsBookingUrl} target="_blank" rel="noopener noreferrer" className="poster-btn w-full bg-sun text-ink md:w-auto">
-                Book a room <ExternalIcon />
-              </a>
-            </div>
-          </div>
-          <p className="mt-3 text-sm font-semibold">Room stays are booked on {INN.websiteLabel}. Passes below are for day visits.</p>
-        </div>
-      </section>
-
       {/* PASSES */}
       <section id="passes" className="relative scroll-mt-32 overflow-hidden border-b-[3px] border-ink bg-turquoise">
         <div className="halftone absolute inset-0 opacity-40" aria-hidden="true" />
@@ -126,6 +80,28 @@ export default async function HomePage() {
           <div className="mt-12">
             <PassCards settings={settings} />
           </div>
+        </div>
+      </section>
+
+      {/* THE INN */}
+      <section id="inn" className="scroll-mt-32 border-b-[3px] border-ink bg-sand">
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:py-14">
+          <SectionHead kicker="The Inn" title="Beachfront at Cutlass Bay" sub={`${INN.locationNote}. Lie back on the sand, walk the pier, rally on the red clay.`} />
+          <ul className="mt-8 grid grid-cols-2 gap-3 sm:mt-10 sm:gap-6 lg:grid-cols-3">
+            {INN.amenities.map((a, i) => {
+              const img = AMENITY_IMAGE[a.key];
+              return (
+                <li key={a.key} className={`poster-card flex flex-col ${AMENITY_BG[i % AMENITY_BG.length]}`}>
+                  <img src={img.src} alt={img.alt} width={1200} height={800} loading="lazy" className="block aspect-square w-full border-b-[3px] border-ink object-cover sm:aspect-[3/2]" />
+                  <div className="p-2.5 sm:p-4">
+                    <h3 className="font-display text-xl leading-none sm:text-3xl">{a.title}</h3>
+                    <p className="mt-1 hidden font-semibold sm:block">{a.text}</p>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+
         </div>
       </section>
 
@@ -174,6 +150,35 @@ export default async function HomePage() {
               </a>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* ROOMS */}
+      <section id="rooms" className="scroll-mt-32 border-b-[3px] border-ink bg-sand">
+        <div className="mx-auto max-w-6xl px-4 py-14">
+          <div className="poster-card grid overflow-hidden bg-teal text-white md:grid-cols-[1fr_auto]">
+            <div className="halftone-light p-6 md:p-8">
+              <p className="text-xs font-extrabold uppercase tracking-[0.25em] text-sun">Stay the night</p>
+              <h2 className="mt-2 font-display text-5xl md:text-6xl">Ocean-view rooms</h2>
+              <p className="mt-3 max-w-xl text-lg font-bold">Single and Double rooms looking out over the bay, with A/C and Wi-Fi.</p>
+              <dl className="mt-5 flex flex-wrap gap-3">
+                <div className="border-[3px] border-ink bg-sun px-3 py-2 text-ink">
+                  <dt className="text-xs font-extrabold uppercase tracking-wider">Check-in</dt>
+                  <dd className="font-display text-3xl">{INN.checkIn}</dd>
+                </div>
+                <div className="border-[3px] border-ink bg-white px-3 py-2 text-ink">
+                  <dt className="text-xs font-extrabold uppercase tracking-wider">Check-out</dt>
+                  <dd className="font-display text-3xl">{INN.checkOut}</dd>
+                </div>
+              </dl>
+            </div>
+            <div className="flex items-center border-t-[3px] border-ink bg-teal p-6 md:border-l-[3px] md:border-t-0 md:p-8">
+              <a href={INN.roomsBookingUrl} target="_blank" rel="noopener noreferrer" className="poster-btn w-full bg-white text-ink md:w-auto">
+                Book a room <ExternalIcon />
+              </a>
+            </div>
+          </div>
+          <p className="mt-3 text-sm font-semibold">Room stays are booked on {INN.websiteLabel}. Day passes are booked right here.</p>
         </div>
       </section>
 

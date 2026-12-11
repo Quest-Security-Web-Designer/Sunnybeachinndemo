@@ -25,13 +25,15 @@ export function LynkCheckout(props: {
   demo: boolean;
   initialPhase: "start" | "waiting" | "declined";
   requestedPhone: string | null;
+  /** Prefill for the request form: the phone given in the booking wizard (only if it's an 876/658 number). */
+  bookingPhone?: string | null;
   bookingRef: string;
   viewKey: string;
   providers: ("wipay" | "lynk")[];
   closed: boolean;
 }) {
   const [phase, setPhase] = useState<Phase>(props.initialPhase);
-  const [phone, setPhone] = useState(props.requestedPhone ? fmtPhone(props.requestedPhone) : "");
+  const [phone, setPhone] = useState(props.requestedPhone ? fmtPhone(props.requestedPhone) : props.bookingPhone ? fmtPhone(props.bookingPhone) : "");
   const [sentTo, setSentTo] = useState<string | null>(props.requestedPhone ? fmtPhone(props.requestedPhone) : null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -129,21 +131,24 @@ export function LynkCheckout(props: {
             </a>
           </section>
         ) : phase === "start" ? (
-          <>
-            <section className="mt-5 rounded-3xl bg-white p-5 text-center text-[#0B2B33]">
+          // Phones: the guest is usually ON the phone that has Lynk, so the request form comes first and the QR
+          // (only useful from another device) is tucked away. Larger screens: QR first, as before.
+          <div className="flex flex-col">
+            <section className="order-3 mt-5 hidden rounded-3xl bg-white p-5 text-center text-[#0B2B33] sm:order-1 sm:block">
               <p className="text-lg font-extrabold">Scan with the Lynk app</p>
               <div className="mx-auto mt-3 w-52 [&>svg]:h-auto [&>svg]:w-full" role="img" aria-label="Lynk payment QR code" dangerouslySetInnerHTML={{ __html: props.qrSvg }} />
               <p className="mt-2 text-xs text-slate-500">Open Lynk › Scan › approve {formatJmd(props.amountJmd)}</p>
             </section>
-            <div className="my-4 flex items-center gap-3 text-xs font-bold uppercase tracking-widest text-white/40">
+            <div className="order-2 my-4 hidden items-center gap-3 text-xs font-bold uppercase tracking-widest text-white/40 sm:flex">
               <span className="h-px flex-1 bg-white/15" />
               or
               <span className="h-px flex-1 bg-white/15" />
             </div>
-            <form onSubmit={sendRequest} className="rounded-3xl bg-white/5 p-5 ring-1 ring-white/10">
+            <form onSubmit={sendRequest} className="order-1 mt-5 rounded-3xl bg-white/5 p-5 ring-1 ring-white/10 sm:order-3 sm:mt-0" data-testid="lynk-request-form">
               <label htmlFor="lynk-phone" className="block text-sm font-bold">
                 Send a request to my Lynk
               </label>
+              {props.bookingPhone && !props.requestedPhone && <p className="mt-1 text-xs text-white/60">We&apos;ve filled in the number from your booking. Change it if your Lynk uses another.</p>}
               <div className="mt-2 flex items-center rounded-2xl bg-white/10 ring-1 ring-white/20 focus-within:ring-2" style={{ ["--tw-ring-color" as string]: TEAL }}>
                 <span className="pl-4 text-white/60">+1</span>
                 <input
@@ -161,7 +166,14 @@ export function LynkCheckout(props: {
                 {busy ? "Sending…" : "Send payment request"}
               </button>
             </form>
-          </>
+            <details className="order-4 mt-4 rounded-3xl bg-white/5 ring-1 ring-white/10 sm:hidden" data-testid="lynk-qr-details">
+              <summary className="cursor-pointer px-5 py-4 text-sm font-bold text-white/80">Paying from another device? Show the QR code</summary>
+              <div className="mx-4 mb-4 rounded-2xl bg-white p-4 text-center text-[#0B2B33]">
+                <div className="mx-auto w-48 [&>svg]:h-auto [&>svg]:w-full" role="img" aria-label="Lynk payment QR code" dangerouslySetInnerHTML={{ __html: props.qrSvg }} />
+                <p className="mt-2 text-xs text-slate-500">Open Lynk on the other phone › Scan › approve {formatJmd(props.amountJmd)}</p>
+              </div>
+            </details>
+          </div>
         ) : phase === "waiting" || phase === "processing" ? (
           <section className="mt-5 rounded-3xl bg-white/5 p-6 text-center ring-1 ring-white/10" aria-live="polite">
             <span className="relative mx-auto block h-20 w-20" aria-hidden="true">

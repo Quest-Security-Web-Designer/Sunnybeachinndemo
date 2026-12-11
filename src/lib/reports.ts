@@ -6,6 +6,7 @@ import { isAdmin, type SessionUser } from "./roles";
 import type { ScanResult } from "./scan";
 import { getSettings } from "./settings";
 import { addDays, creditExpiryInstant, dateToDb, isDateString, jmDateString, jmInstant } from "./time";
+import { formatActivityDetails, type DetailsContext } from "./activity-format";
 
 /**
  * Reporting queries for the admin board, activity log and CSV exports.
@@ -178,7 +179,7 @@ export async function dailyOutletSales(scope: ReportScope, from: string, to: str
 export async function peopleReport(date: string) {
   const settings = await getSettings();
   const visitDate = dateToDb(date);
-  const [booked, bookingsCount, checkedIn, byPass] = await Promise.all([
+  const [booked, bookingsCount, checkedIn, admitted, toArrive, byPass] = await Promise.all([
     peopleOn(date),
     prisma.booking.count({ where: { visitDate, ...capacityWhere() } }),
     prisma.booking.aggregate({
@@ -186,14 +187,20 @@ export async function peopleReport(date: string) {
       _sum: { headcount: true },
       _count: { _all: true },
     }),
+    // People actually through the gate (check-in can be partial).
+    prisma.account.aggregate({ where: { visitDate, checkedInAt: { not: null }, booking: { status: "confirmed" } }, _sum: { admittedCount: true } }),
+    // Paid bookings nobody has checked in for yet (cancelled bookings excluded): matches Accounts "pending".
+    prisma.booking.aggregate({ where: { visitDate, status: "confirmed", account: { is: { status: "pending" } } }, _sum: { headcount: true }, _count: { _all: true } }),
     prisma.booking.groupBy({ by: ["passType"], where: { visitDate, ...capacityWhere() }, _sum: { headcount: true }, _count: { _all: true } }),
   ]);
   return {
     capacity: settings.dailyCapacity,
     booked,
     bookings: bookingsCount,
-    checkedInPeople: checkedIn._sum.headcount ?? 0,
+    checkedInPeople: admitted._sum.admittedCount ?? 0,
     checkedInBookings: checkedIn._count._all,
+    toArriveBookings: toArrive._count._all,
+    toArrivePeople: toArrive._sum.headcount ?? 0,
     byPass: Object.fromEntries(byPass.map((p) => [p.passType, { people: p._sum.headcount ?? 0, bookings: p._count._all }])) as Partial<Record<"FAMILY" | "DAY" | "BEACH", { people: number; bookings: number }>>,
   };
 }
@@ -215,7 +222,8 @@ export async function expiryStatus(now: Date = new Date()) {
   const settings = await getSettings();
   const today = jmDateString(now);
   const expiresAt = creditExpiryInstant(today, settings.creditExpiryTime);
-  const todaysAccounts = await prisma.account.findMany({ where: { visitDate: dateToDb(today) }, select: { id: true, ledgerEntries: { where: { type: "expiry" }, select: { id: true } } } });
+  // Cancelled bookings' accounts can never spend, so their credits aren't "outstanding".
+  const todaysAccounts = await prisma.account.findMany({ where: { visitDate: dateToDb(today), booking: { status: { not: "cancelled" } } }, select: { id: true, ledgerEntries: { where: { type: "expiry" }, select: { id: true } } } });
   const ids = todaysAccounts.map((a) => a.id);
   const sums = ids.length ? await prisma.ledgerEntry.groupBy({ by: ["accountId"], where: { accountId: { in: ids } }, _sum: { amount: true } }) : [];
   const outstanding = sums.filter((s) => (s._sum.amount ?? 0) > 0);
@@ -236,11 +244,19 @@ export async function expiryStatus(now: Date = new Date()) {
   };
 }
 
+/** "Taken" headline: pass sales + outlet sales (top-ups are excluded so credits aren't counted twice). */
+export function takenSummary(outlets: OutletRow[], passes: Record<(typeof PASS_PROVIDERS)[number], MoneyCount>) {
+  const outlet = outlets.reduce((s, o) => s + o.total.total, 0);
+  const pass = PASS_PROVIDERS.reduce((s, p) => s + passes[p].total, 0);
+  return { pass, outlet, total: pass + outlet };
+}
+
 /** Everything the admin board needs, scoped to the user. */
 export async function boardData(u: SessionUser, date: string) {
   const scope = reportScope(u);
   const weekFrom = addDays(date, -6);
-  const [outlets, passes, topUps, creditsDay, creditsWeek, daily, dailySales] = await Promise.all([
+  const lastWeekDate = addDays(date, -7);
+  const [outlets, passes, topUps, creditsDay, creditsWeek, daily, dailySales, outletsLastWeek, passesLastWeek] = await Promise.all([
     outletSales(scope, date),
     passSalesByProvider(scope, date),
     topUpsByMethod(scope, date),
@@ -248,7 +264,11 @@ export async function boardData(u: SessionUser, date: string) {
     creditFlow(scope, weekFrom, date),
     dailyCredits(scope, weekFrom, date),
     dailyOutletSales(scope, weekFrom, date),
+    outletSales(scope, lastWeekDate),
+    passSalesByProvider(scope, lastWeekDate),
   ]);
+  const taken = takenSummary(outlets, passes);
+  const takenLastWeek = { date: lastWeekDate, ...takenSummary(outletsLastWeek, passesLastWeek) };
   const people = scope.full ? await peopleReport(date) : null;
   const calendar = scope.full ? await bookingCalendar(date) : null;
 
@@ -258,7 +278,7 @@ export async function boardData(u: SessionUser, date: string) {
   methodTotals.lynk += passes.lynk.total;
   methodTotals.offline += passes.offline.total;
 
-  return { scope, date, people, outlets, passes, topUps, creditsDay, creditsWeek, daily, dailySales, calendar, methodTotals };
+  return { scope, date, people, outlets, passes, topUps, creditsDay, creditsWeek, daily, dailySales, calendar, methodTotals, taken, takenLastWeek };
 }
 
 // ---------------------------------------------------------------- Activity & scan log filters
@@ -270,6 +290,8 @@ export const ACTIVITY_ACTIONS = [
   "refund",
   "adjustment",
   "check_in",
+  "offline_double_admit",
+  "offline_double_admit_ack",
   "wristband_link",
   "wristband_deactivate",
   "booking_create",
@@ -442,6 +464,9 @@ export async function fetchActivity(u: SessionUser, f: LogFilters, opts: { all?:
     ? await prisma.booking.findMany({ where: { id: { in: missing } }, select: { id: true, ref: true, customerName: true, account: { select: { id: true } } } })
     : [];
   const bmap = new Map(bookings.map((b) => [b.id, b]));
+  const ctx: DetailsContext = rows.some((r) => r.action === "staff_update")
+    ? { outlets: Object.fromEntries((await prisma.outlet.findMany({ select: { id: true, name: true } })).map((o) => [o.id, o.name])) }
+    : {};
   return {
     total,
     rows: rows.map((r) => {
@@ -461,7 +486,7 @@ export async function fetchActivity(u: SessionUser, f: LogFilters, opts: { all?:
         amountJmd: r.amountJmd,
         method: r.method,
         deviceId: r.deviceId,
-        details: summarizeDetails(r.details),
+        details: summarizeDetails(r.details, r.action, ctx),
       };
     }),
   };
@@ -505,18 +530,9 @@ export async function fetchScans(u: SessionUser, f: LogFilters, opts: { all?: bo
   };
 }
 
-/** One-line human summary of the JSON details column. */
-export function summarizeDetails(d: Prisma.JsonValue | null): string {
-  if (d == null) return "";
-  if (typeof d !== "object" || Array.isArray(d)) return String(JSON.stringify(d)).slice(0, 200);
-  const parts: string[] = [];
-  for (const [k, v] of Object.entries(d)) {
-    if (v == null || v === "") continue;
-    if (/Id$/.test(k) && typeof v === "string") continue; // internal ids are noise
-    const val = Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v);
-    parts.push(`${k}: ${val}`);
-  }
-  return parts.join(" · ").slice(0, 300);
+/** One-line human summary of the JSON details column (see activity-format.ts). */
+export function summarizeDetails(d: Prisma.JsonValue | null, action = "", ctx: DetailsContext = {}): string {
+  return formatActivityDetails(action, d, ctx);
 }
 
 // ---------------------------------------------------------------- CSV

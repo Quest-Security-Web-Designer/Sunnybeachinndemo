@@ -12,19 +12,19 @@ export default async function StaffLayout({ children }: { children: React.ReactN
     <div className="min-h-dvh bg-sand">
       {user && (
         <header className="no-print flex items-center justify-between gap-4 border-b-[3px] border-ink bg-sun px-4 py-2">
-          <Link href="/staff" className="font-display text-2xl">
+          <Link href="/staff" className="inline-flex min-h-11 items-center font-display text-2xl">
             SBI STAFF
           </Link>
-          <div className="flex items-center gap-3 text-sm font-bold">
+          <div className="flex items-center gap-4 text-sm font-bold">
             <span className="hidden sm:inline">
               {user.name} · {ROLE_LABELS[user.role]}
             </span>
             {(user.role === "super_admin" || user.role === "admin" || user.role === "outlet_manager") && (
-              <Link href="/admin" className="border-2 border-ink bg-white px-3 py-1">
+              <Link href="/admin" className="inline-flex min-h-11 items-center border-2 border-ink bg-white px-4">
                 Admin
               </Link>
             )}
-            <SignOutButton className="border-2 border-ink bg-ink px-3 py-1 text-sun" />
+            <SignOutButton className="inline-flex min-h-11 items-center border-2 border-ink bg-ink px-4 text-sun" />
           </div>
         </header>
       )}

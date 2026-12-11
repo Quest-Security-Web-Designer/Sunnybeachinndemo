@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import QRCode from "qrcode";
 import { prisma } from "@/lib/db";
 import { requirePageUser } from "@/lib/auth";
-import { POS_ROLES, canUseOutlet } from "@/lib/roles";
+import { POS_ROLES, canUseOutlet, topUpRoleLimit } from "@/lib/roles";
 import { getSettings } from "@/lib/settings";
 import { formatHhmm } from "@/lib/time";
 import { TOP_UP_MAX } from "@/lib/sales";
@@ -36,7 +36,8 @@ export default async function PosPage({ params }: { params: Promise<{ slug: stri
       staffName={user.name}
       initialMenu={menu}
       expiryLabel={formatHhmm(settings.creditExpiryTime)}
-      topUpMax={TOP_UP_MAX}
+      topUpMax={Math.min(TOP_UP_MAX, topUpRoleLimit(user) ?? TOP_UP_MAX)}
+      topUpManagerAbove={topUpRoleLimit(user)}
       lynkQrSvg={lynkQrSvg}
     />
   );

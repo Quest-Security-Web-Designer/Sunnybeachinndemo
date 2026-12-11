@@ -74,12 +74,16 @@ export function RefundOrderButton({ orderId, total, method }: { orderId: string;
   );
 }
 
-export function DeactivateBandButton({ wristbandId, label }: { wristbandId: string; label: string }) {
+export function DeactivateBandButton({ wristbandId, label, quiet = false }: { wristbandId: string; label: string; quiet?: boolean }) {
   return (
     <ConfirmAction
       path={`/api/admin/wristbands/${wristbandId}/deactivate`}
-      label="Deactivate (lost)"
-      className="mt-1 self-start border-2 border-ink bg-coral px-2 py-1 text-xs font-extrabold uppercase text-white"
+      label={quiet ? "Lost? Deactivate" : "Deactivate (lost)"}
+      className={
+        quiet
+          ? "inline-flex min-h-11 items-center self-start whitespace-nowrap border-2 border-ink/40 bg-transparent px-2 text-xs font-extrabold uppercase text-chili hover:border-chili"
+          : "mt-1 self-start border-2 border-ink bg-coral px-2 py-1 text-xs font-extrabold uppercase text-white"
+      }
       title={`Deactivate ${label}?`}
       message={<p>The band stops working immediately everywhere and can&apos;t be re-activated. Link a new band at the gate if needed.</p>}
       confirmLabel="Deactivate"

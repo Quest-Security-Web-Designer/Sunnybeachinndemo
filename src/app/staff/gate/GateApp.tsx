@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { AccountSummary, ResolveOutcome } from "@/lib/scan";
 import { api, ApiError } from "@/lib/client";
 import { formatJmd } from "@/lib/money";
@@ -9,17 +9,22 @@ import { formatJmDate, formatJmTime, jmDateString } from "@/lib/time";
 import { parseScanShape } from "@/lib/tokens-shared";
 import { Scanner } from "@/components/staff/Scanner";
 import {
+  effectiveAdmits,
+  getKnown,
   getMarks,
   getQueue,
   getSimOffline,
   getStoredManifest,
   loadManifest,
+  noteAccount,
+  noteBand,
   offlineLookup,
   setMarks,
   setQueue,
   setSimOffline,
   storeManifest,
   type LoadedManifest,
+  type LocalKnown,
   type LocalMark,
   type ManifestEntry,
   type OfflineLookup,
@@ -29,7 +34,7 @@ import {
 
 type Outcome = ResolveOutcome & { today: string };
 type View =
-  | { src: "online"; outcome: Outcome; justCheckedIn?: boolean }
+  | { src: "online"; outcome: Outcome; justCheckedIn?: boolean; justAdmitted?: number; notice?: string }
   | { src: "offline"; lookup: OfflineLookup; justQueued?: boolean }
   | { src: "error"; message: string };
 
@@ -38,10 +43,15 @@ const K_STATS = "sbi_gate_stats_v1";
 type SyncResult = {
   clientEventId: string;
   accountId: string;
-  result: "ok" | "already_checked_in" | "wrong_date" | "not_confirmed" | "duplicate_event" | "not_found" | "other_staff" | "error";
+  result: "ok" | "already_checked_in" | "wrong_date" | "not_confirmed" | "duplicate_event" | "not_found" | "other_staff" | "bad_count" | "too_many" | "error";
   name?: string;
+  ref?: string;
+  admittedTotal?: number;
+  headcount?: number;
+  extra?: number;
   message: string;
 };
+type Conflict = { ref: string; name: string; extra: number; headcount?: number };
 type SyncRun = { at: string; results: SyncResult[] };
 
 const MANIFEST_EVERY_MS = 2 * 60 * 1000;
@@ -61,7 +71,7 @@ function ago(iso: string | undefined, now: number): string {
   return `${Math.round(m / 60)} h ago`;
 }
 
-export function GateApp({ staffName, staffId, manifestKey }: { staffName: string; staffId: string; manifestKey: string }) {
+export function GateApp({ staffName, staffId, manifestKey, demoMode = false }: { staffName: string; staffId: string; manifestKey: string; demoMode?: boolean }) {
   // Offline check-ins are attributed to the staff member who made them: only that person's queue is shown and synced.
   const own = useCallback((q: QueuedCheckIn[]) => q.filter((e) => e.staffId === staffId), [staffId]);
   const [navOnline, setNavOnline] = useState(true);
@@ -80,6 +90,9 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
   const [queue, setQueueState] = useState<QueuedCheckIn[]>([]);
   const [otherQueued, setOtherQueued] = useState(0);
   const [marks, setMarksState] = useState<Record<string, LocalMark>>({});
+  const [known, setKnownState] = useState<LocalKnown>({ date: "", accounts: {}, bands: {} });
+  /** Offline double admits reported by the last syncs: a full-width STOP banner until staff acknowledge it. */
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [syncRuns, setSyncRuns] = useState<SyncRun[]>([]);
   const [syncing, setSyncing] = useState(false);
   const syncLock = useRef(false);
@@ -89,15 +102,33 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
   const [view, setView] = useState<View | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   // Portrait tablets: the result sits below the scanner, so bring it into view after each scan.
-  useEffect(() => {
-    if (!view || !resultRef.current) return;
-    const r = resultRef.current.getBoundingClientRect();
-    if (r.top > window.innerHeight * 0.6 || r.top < 0) resultRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [view]);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<"lookup" | "link">("lookup");
   const [bandLabel, setBandLabel] = useState("");
-  const [linkMsg, setLinkMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [linkMsg, setLinkMsg] = useState<{ ok: boolean; text: string; title?: string } | null>(null);
+  // Link results (✓ BAND LINKED / errors) show in the banner slot too, so bring that into view as well.
+  useEffect(() => {
+    if ((!view && !linkMsg) || !resultRef.current) return;
+    const el = resultRef.current;
+    // Wait a frame so the new result has laid out.
+    const raf = window.requestAnimationFrame(() => {
+      const r = el.getBoundingClientRect();
+      const vh = window.innerHeight;
+      // When there is an admit button, the whole button must be on screen (portrait tablets: it sat at the fold).
+      const btn = el.querySelector<HTMLElement>("[data-testid=admit-btn]");
+      if (btn) {
+        const b = btn.getBoundingClientRect();
+        if (b.bottom > vh - 8 || b.top < 0) {
+          // Bring the button's bottom just above the fold, but don't scroll the result's top further than needed.
+          const delta = b.bottom - vh + 16;
+          window.scrollTo({ top: Math.max(0, window.scrollY + (b.top < 0 ? b.top - 16 : delta)), behavior: "smooth" });
+        }
+        return;
+      }
+      if (r.top > vh * 0.6 || r.top < 0) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [view, linkMsg]);
   const [confirmDeactivate, setConfirmDeactivate] = useState<string | null>(null);
 
   // ---------------------------------------------------------------- persistence helpers
@@ -169,16 +200,32 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
     try {
       const batch = q.slice(0, 500);
       const r = await api<{ results: SyncResult[] }>("/api/gate/sync", {
-        events: batch.map(({ clientEventId, accountId, at }) => ({ clientEventId, accountId, at, staffId })),
+        events: batch.map(({ clientEventId, accountId, at, count, manifestIssuedAt, manifestStamp }) => ({ clientEventId, accountId, at, staffId, count, manifestIssuedAt, manifestStamp })),
       });
       setNetDown(false);
       // Keep only events that hit a transient server error (they retry); everything else is settled.
       const retry = new Set(r.results.filter((x) => x.result === "error" || x.result === "other_staff").map((x) => x.clientEventId));
       const remaining = getQueue().filter((e) => !batch.some((b) => b.clientEventId === e.clientEventId) || retry.has(e.clientEventId));
       saveQueue(remaining);
+      // Server truth for each synced guest; this tablet's marks keep only what is still waiting to sync.
+      let k = getKnown();
+      for (const x of r.results) if (typeof x.admittedTotal === "number") k = noteAccount(x.accountId, x.admittedTotal, null);
+      setKnownState(k);
       const m = getMarks();
-      for (const x of r.results) if (m[x.accountId] && !retry.has(x.clientEventId)) m[x.accountId] = { ...m[x.accountId], queued: false };
+      for (const x of r.results) {
+        if (!m[x.accountId] || retry.has(x.clientEventId)) continue;
+        const left = remaining.filter((e) => e.accountId === x.accountId);
+        m[x.accountId] = { ...m[x.accountId], queued: left.length > 0, count: left.reduce((n, e) => n + (e.count ?? 0), 0) };
+      }
       saveMarks(m);
+      const doubles = r.results.filter((x) => (x.extra ?? 0) > 0);
+      if (doubles.length) {
+        setConflicts((cur) => [
+          ...cur,
+          ...doubles.map((x) => ({ ref: x.ref ?? "?", name: x.name ?? batch.find((b) => b.clientEventId === x.clientEventId)?.name ?? "Guest", extra: x.extra ?? 0, headcount: x.headcount })),
+        ]);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
       const named = r.results.map((x) => ({ ...x, name: x.name ?? batch.find((b) => b.clientEventId === x.clientEventId)?.name }));
       setSyncRuns((runs) => [{ at: new Date().toISOString(), results: named }, ...runs].slice(0, 5));
       void refreshManifest();
@@ -195,9 +242,12 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
   // ---------------------------------------------------------------- boot + timers
   useEffect(() => {
     setNavOnline(navigator.onLine);
-    setSim(getSimOffline());
+    // "Simulate offline" is a demo-only tool: outside DEMO_MODE a stale stored flag is cleared and ignored.
+    if (demoMode) setSim(getSimOffline());
+    else if (getSimOffline()) setSimOffline(false);
     showQueue(getQueue());
     setMarksState(getMarks());
+    setKnownState(getKnown());
     try {
       const st = JSON.parse(localStorage.getItem(K_STATS) ?? "null") as Stats | null;
       if (st) setStats((cur) => cur ?? st);
@@ -222,7 +272,7 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
       window.removeEventListener("offline", off);
       window.clearInterval(tick);
     };
-  }, [manifestKey]);
+  }, [manifestKey, demoMode]);
 
   // Online: refresh manifest + counters now and every 2 minutes; flush the queue.
   useEffect(() => {
@@ -252,9 +302,29 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
     if (!v) setNetDown(false);
   }
 
+  // ---------------------------------------------------------------- what we learned online (survives a drop)
+  const refreshTimer = useRef<number | null>(null);
+  /** Re-fetch the signed offline list shortly after a check-in or wristband link (debounced). */
+  const refreshManifestSoon = useCallback(() => {
+    if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = null;
+      if (!offlineRef.current) void refreshManifest();
+    }, 3000);
+  }, [refreshManifest]);
+  useEffect(() => () => {
+    if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
+  }, []);
+  const rememberAccount = useCallback((a: AccountSummary | undefined | null) => {
+    if (!a || a.status !== "checked_in" || a.visitDate !== jmDateString()) return;
+    setKnownState(noteAccount(a.accountId, a.admittedCount, a.checkedInAt));
+  }, []);
+
   // ---------------------------------------------------------------- scanning
   const lookupOffline = useCallback(async (raw: string) => {
-    const lookup = await offlineLookup(raw, manifestRef.current);
+    const lookup = await offlineLookup(raw, manifestRef.current, getKnown());
+    setKnownState(getKnown());
+    setMarksState(getMarks());
     setView({ src: "offline", lookup });
   }, []);
 
@@ -266,6 +336,7 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
       if (own(getQueue()).length) await syncQueue();
       try {
         const outcome = await api<Outcome>("/api/gate/lookup", { code: raw });
+        rememberAccount(outcome.account);
         setView({ src: "online", outcome });
       } catch (e) {
         if (isNetworkError(e)) {
@@ -277,7 +348,7 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
         } else setView({ src: "error", message: e instanceof Error ? e.message : "Lookup failed." });
       }
     },
-    [lookupOffline, syncQueue],
+    [lookupOffline, syncQueue, rememberAccount],
   );
 
   const currentAccount: AccountSummary | null = view?.src === "online" ? (view.outcome.account ?? null) : null;
@@ -301,6 +372,9 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
           label: bandLabel.trim() || undefined,
         });
         setView((v) => (v?.src === "online" ? { ...v, outcome: { ...v.outcome, account: r.account } } : v));
+        rememberAccount(r.account);
+        setKnownState(await noteBand(raw, r.account.accountId));
+        refreshManifestSoon();
         setLinkMsg({ ok: true, text: "Wristband linked." });
         setBandLabel("");
         const active = r.account.wristbands.filter((w) => w.active).length;
@@ -317,7 +391,7 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
         setLinkMsg({ ok: false, text: data?.error ?? (e instanceof Error ? e.message : "Could not link.") });
       }
     },
-    [bandLabel, currentAccount, handleLookup],
+    [bandLabel, currentAccount, handleLookup, rememberAccount, refreshManifestSoon],
   );
 
   const onScan = useCallback(
@@ -334,52 +408,77 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
   );
 
   // ---------------------------------------------------------------- check-in
+  /** Queue an offline admit of `count` people. Refuses more than this tablet thinks are left on the pass. */
   const queueOffline = useCallback(
-    (accountId: string, name: string, ref: string) => {
+    (entry: ManifestEntry, count: number, clientEventId: string = crypto.randomUUID()) => {
       const m = getMarks();
-      if (m[accountId]) return false; // this tablet already checked them in: never queue twice
+      const { remaining } = effectiveAdmits(entry, getKnown(), m[entry.accountId]);
+      if (count < 1 || count > remaining) return false; // never queue more than are left on this tablet's view
       const at = new Date().toISOString();
-      saveQueue([...getQueue(), { clientEventId: crypto.randomUUID(), staffId, accountId, at, name, ref }]);
-      saveMarks({ ...m, [accountId]: { at, date: jmDateString(), queued: true } });
+      const m0 = manifestRef.current;
+      const list = m0?.issuedStamp ? { manifestIssuedAt: m0.manifest.issuedAt, manifestStamp: m0.issuedStamp } : {};
+      saveQueue([...getQueue(), { clientEventId, staffId, accountId: entry.accountId, at, name: entry.name, ref: entry.ref, count, ...list }]);
+      const prev = m[entry.accountId];
+      const prevQueued = prev?.queued ? (prev.count ?? entry.headcount) : 0;
+      saveMarks({ ...m, [entry.accountId]: { at, date: jmDateString(), queued: true, count: prevQueued + count } });
       return true;
     },
     [saveMarks, saveQueue, staffId],
   );
 
-  async function checkInOnline(acct: AccountSummary) {
+  function entryFor(acct: AccountSummary): ManifestEntry {
+    return {
+      k: "",
+      t: acct.via === "wristband" ? "wb" : "qr",
+      accountId: acct.accountId,
+      ref: acct.bookingRef,
+      name: acct.name,
+      pass: PASS_NAMES[acct.passType],
+      passType: acct.passType,
+      headcount: acct.headcount,
+      adults: acct.adults,
+      children: acct.children,
+      status: acct.status === "checked_in" ? "checked_in" : "pending",
+      admitted: acct.admittedCount,
+    };
+  }
+
+  async function checkInOnline(acct: AccountSummary, count: number) {
     setBusy(true);
+    // The same event id goes into the offline queue if the response is lost: if the online check-in did land, the sync
+    // recognises it as already recorded instead of reporting a double admit.
+    const clientEventId = crypto.randomUUID();
     try {
-      const r = await api<{ ok: true; account: AccountSummary }>("/api/gate/checkin", { accountId: acct.accountId, clientEventId: crypto.randomUUID() });
-      setView({ src: "online", outcome: { ok: true, result: "ok", account: r.account, today: jmDateString() }, justCheckedIn: true });
+      const r = await api<{ ok: true; account: AccountSummary; admitted: number }>("/api/gate/checkin", { accountId: acct.accountId, clientEventId, count });
+      // Remember it on this tablet straight away: if the connection drops now, the offline view must not re-admit.
+      rememberAccount(r.account);
+      const m = getMarks();
+      saveMarks({ ...m, [acct.accountId]: { at: new Date().toISOString(), date: jmDateString(), queued: !!m[acct.accountId]?.queued, count: m[acct.accountId]?.count ?? 0 } });
+      refreshManifestSoon();
+      setView({ src: "online", outcome: { ok: true, result: "ok", account: r.account, today: jmDateString() }, justCheckedIn: true, justAdmitted: r.admitted });
       void refreshStats();
     } catch (e) {
       if (isNetworkError(e)) {
         // Connection dropped mid-check-in: fall back to the offline queue (idempotent on sync).
         setNetDown(true);
-        queueOffline(acct.accountId, acct.name, acct.bookingRef);
-        const entry: ManifestEntry = {
-          k: "",
-          t: acct.via === "wristband" ? "wb" : "qr",
-          accountId: acct.accountId,
-          ref: acct.bookingRef,
-          name: acct.name,
-          pass: PASS_NAMES[acct.passType],
-          headcount: acct.headcount,
-          status: "pending",
-        };
+        const entry = entryFor(acct);
+        queueOffline(entry, count, clientEventId);
+        setMarksState(getMarks());
         setView({ src: "offline", lookup: { kind: "found", entry }, justQueued: true });
         return;
       }
       const data = e instanceof ApiError ? (e.data as { account?: AccountSummary; message?: string }) : undefined;
-      if (data?.account) setView({ src: "online", outcome: { ok: true, result: "ok", account: data.account, today: jmDateString() } });
-      else setView({ src: "error", message: e instanceof Error ? e.message : "Check-in failed." });
+      if (data?.account) {
+        rememberAccount(data.account);
+        setView({ src: "online", outcome: { ok: true, result: "ok", account: data.account, today: jmDateString() }, notice: data.message });
+      } else setView({ src: "error", message: e instanceof Error ? e.message : "Check-in failed." });
     } finally {
       setBusy(false);
     }
   }
 
-  function checkInOffline(entry: ManifestEntry) {
-    queueOffline(entry.accountId, entry.name, entry.ref);
+  function checkInOffline(entry: ManifestEntry, count: number) {
+    queueOffline(entry, count);
     setView({ src: "offline", lookup: { kind: "found", entry }, justQueued: true });
   }
 
@@ -389,10 +488,10 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
     try {
       const r = await api<{ ok: true; account: AccountSummary | null }>("/api/gate/wristbands/deactivate", { wristbandId });
       if (r.account) setView((v) => (v?.src === "online" ? { ...v, outcome: { ...v.outcome, account: r.account! } } : v));
-      setLinkMsg({ ok: true, text: "Wristband deactivated. It will no longer work anywhere." });
+      setLinkMsg({ ok: true, title: "BAND DEACTIVATED", text: "Wristband deactivated. It will no longer work anywhere." });
     } catch (e) {
       if (isNetworkError(e)) setNetDown(true);
-      setLinkMsg({ ok: false, text: isNetworkError(e) ? "Deactivating needs a connection." : e instanceof Error ? e.message : "Could not deactivate." });
+      setLinkMsg({ ok: false, title: "NOT DEACTIVATED", text: isNetworkError(e) ? "Deactivating needs a connection." : e instanceof Error ? e.message : "Could not deactivate." });
     } finally {
       setBusy(false);
     }
@@ -404,8 +503,35 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
   const canLink =
     !offline && currentAccount && currentAccount.status === "checked_in" && currentAccount.visitDate === today && view?.src === "online";
 
+  const counters = (
+    <>
+      <div className="grid grid-cols-3 gap-3" aria-label="Today's counters">
+        <Counter label="Checked in" value={stats ? stats.checkedIn : "–"} className="bg-teal text-white" />
+        <Counter label="Booked" value={stats ? stats.booked : "–"} className="bg-sun" />
+        <Counter label="Capacity" value={stats ? stats.capacity : "–"} className="bg-white" />
+      </div>
+      <p className="text-xs font-bold text-ink/70">
+        {stats && stats.date !== today ? "Counters are from an earlier day. " : ""}
+        {stats && offline ? `Counters as of ${ago(stats.at, now)} (offline). ` : ""}
+        Signed in as {staffName}. Every scan is logged with your name, this tablet and the time.
+      </p>
+    </>
+  );
+
   return (
     <main className="mx-auto max-w-[1400px] px-3 pb-10 pt-3 sm:px-5">
+      {demoMode && sim && (
+        <button
+          type="button"
+          onClick={toggleSim}
+          aria-pressed={true}
+          className="sticky top-0 z-40 -mx-3 mb-3 block w-[calc(100%+1.5rem)] border-y-[3px] border-ink bg-coral px-3 py-3 text-center font-display text-2xl text-white sm:-mx-5 sm:w-[calc(100%+2.5rem)]"
+          data-testid="sim-offline-strip"
+        >
+          DEMO: SIMULATED OFFLINE – tap to reconnect
+        </button>
+      )}
+      {conflicts.length > 0 && <DoubleAdmitStop conflicts={conflicts} onAck={() => setConflicts([])} />}
       {/* ------------------------------------------------ status bar */}
       <div className="poster-card mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 bg-white px-3 py-2">
         <span
@@ -415,14 +541,11 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
         >
           {offline ? "● OFFLINE" : "● ONLINE"}
         </span>
-        <button
-          type="button"
-          onClick={toggleSim}
-          aria-pressed={sim}
-          className={`poster-btn min-h-12 px-3 py-1 text-lg ${sim ? "bg-coral text-white" : "bg-sand text-ink"}`}
-        >
-          {sim ? "Simulating offline · tap to go online" : "Simulate offline"}
-        </button>
+        {demoMode && !sim && (
+          <button type="button" onClick={toggleSim} aria-pressed={false} className="min-h-11 px-1 text-xs font-bold text-ink/70 underline underline-offset-2" data-testid="sim-offline-toggle">
+            Demo: simulate offline
+          </button>
+        )}
         <div className="min-w-0 text-sm font-bold leading-tight">
           <div>
             Offline list:{" "}
@@ -465,11 +588,11 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
           <Scanner
             onScan={onScan}
             paused={busy}
-            tone={mode === "link" ? "coral" : "teal"}
+            tone={mode === "link" ? "ink" : "teal"}
             label={mode === "link" ? "Scan wristband to link" : "Scan guest QR / wristband"}
           />
           {mode === "link" && currentAccount && (
-            <div className="poster-card bg-coral p-4 text-white">
+            <div className="poster-card bg-teal p-4 text-white">
               <p className="font-display text-2xl">Linking to {currentAccount.name}</p>
               <label htmlFor="band-label" className="mt-2 block text-sm font-extrabold uppercase tracking-wider">
                 Label for next band (optional)
@@ -487,17 +610,8 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
               </button>
             </div>
           )}
-          {/* ------------------------------------------------ today's counters */}
-          <div className="grid grid-cols-3 gap-3" aria-label="Today's counters">
-            <Counter label="Checked in" value={stats ? stats.checkedIn : "–"} className="bg-teal text-white" />
-            <Counter label="Booked" value={stats ? stats.booked : "–"} className="bg-sun" />
-            <Counter label="Capacity" value={stats ? stats.capacity : "–"} className="bg-white" />
-          </div>
-          <p className="text-xs font-bold text-ink/70">
-            {stats && stats.date !== today ? "Counters are from an earlier day. " : ""}
-            {stats && offline ? `Counters as of ${ago(stats.at, now)} (offline). ` : ""}
-            Signed in as {staffName}. Every scan is logged with your name, this tablet and the time.
-          </p>
+          {/* ------------------------------------------------ today's counters (wide screens: under the scanner) */}
+          <div className="hidden space-y-4 min-[1000px]:block">{counters}</div>
         </div>
 
         {/* ------------------------------------------------ result column */}
@@ -509,20 +623,31 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
             </div>
           )}
 
-          {view?.src === "error" && <Banner tone="ink" title="ERROR" sub={view.message} />}
+          {view?.src === "error" && <Banner tone="system" title="ERROR" sub={view.message} />}
 
           {view?.src === "online" && (
             <OnlineResult
+              key={`${view.outcome.account?.accountId ?? "x"}-${view.outcome.account?.admittedCount ?? 0}-${view.justCheckedIn ? 1 : 0}`}
               view={view}
               today={today}
               busy={busy}
               queuedMark={view.outcome.account ? marks[view.outcome.account.accountId] : undefined}
-              onCheckIn={(a) => void checkInOnline(a)}
+              onCheckIn={(a, n) => void checkInOnline(a, n)}
+              linkBanner={
+                canLink && currentAccount && (mode === "link" || linkMsg) ? <LinkBanner account={currentAccount} msg={linkMsg} linking={mode === "link"} /> : undefined
+              }
             />
           )}
 
           {view?.src === "offline" && (
-            <OfflineResult view={view} marks={marks} manifest={manifest} onCheckIn={checkInOffline} />
+            <OfflineResult
+              key={view.lookup.kind === "found" ? `${view.lookup.entry.accountId}-${marks[view.lookup.entry.accountId]?.count ?? 0}-${view.justQueued ? 1 : 0}` : view.lookup.kind}
+              view={view}
+              marks={marks}
+              known={known}
+              manifest={manifest}
+              onCheckIn={checkInOffline}
+            />
           )}
 
           {canLink && currentAccount && (
@@ -530,7 +655,6 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
               account={currentAccount}
               mode={mode}
               busy={busy}
-              msg={linkMsg}
               confirmId={confirmDeactivate}
               onStartLink={() => {
                 setLinkMsg(null);
@@ -547,6 +671,8 @@ export function GateApp({ staffName, staffId, manifestKey }: { staffName: string
           )}
 
           {(queue.length > 0 || otherQueued > 0 || syncRuns.length > 0) && <SyncPanel queue={queue} otherQueued={otherQueued} runs={syncRuns} />}
+          {/* Narrow / portrait screens: counters go below the result so CHECK IN stays near the scanner. */}
+          <div className="space-y-4 min-[1000px]:hidden">{counters}</div>
         </div>
       </div>
     </main>
@@ -564,18 +690,126 @@ function Counter({ label, value, className }: { label: string; value: number | s
   );
 }
 
+/**
+ * Gate result tones. Three semantic tones with big icons, so a glance is enough:
+ *   go    = teal ✓        (valid, checked in, wristband re-entry, band linked)
+ *   check = amber !       (partly admitted, not valid until, band not linked, link problems)
+ *   stop  = true red ✕    (DO NOT ADMIT: forged/invalid, cancelled, deactivated, expired, not listed, all admitted)
+ * Ink/yellow is kept for system states only (errors, offline list problems, slow down, queued offline).
+ * All text/background pairs are >= 4.5:1 (white on teal #007a87 ≈ 5.1, ink on amber-400 ≈ 11.5, white on red-700 ≈ 6.4, sun on ink ≈ 12.7).
+ */
 const BANNER_TONES = {
-  ok: "bg-teal text-white",
-  warn: "bg-coral text-white",
-  ink: "bg-ink text-sun",
+  go: "bg-teal text-white",
+  check: "bg-amber-400 text-ink",
+  stop: "bg-red-700 text-white",
+  system: "bg-ink text-sun",
   queued: "bg-sun text-ink",
 } as const;
+type BannerTone = keyof typeof BANNER_TONES;
 
-function Banner({ tone, title, sub }: { tone: keyof typeof BANNER_TONES; title: string; sub?: string }) {
+const BANNER_ICON: Partial<Record<BannerTone, string>> = { go: "✓", check: "!", stop: "✕" };
+
+function Banner({ tone, title, sub, kicker, testId, icon }: { tone: BannerTone; title: string; sub?: string; kicker?: string; testId?: string; icon?: string | null }) {
+  const glyph = icon === undefined ? BANNER_ICON[tone] : icon;
   return (
-    <div className={`poster-card px-5 py-5 ${BANNER_TONES[tone]} ${tone === "ink" ? "halftone-light" : "sunburst"}`} role="alert">
-      <p className="font-display text-5xl leading-[0.95] sm:text-6xl">{title}</p>
-      {sub && <p className="mt-2 text-lg font-bold">{sub}</p>}
+    <div
+      className={`poster-card flex items-start gap-4 ${tone === "stop" ? "px-6 py-6 outline outline-[6px] outline-offset-[-12px] outline-white" : "px-5 py-5"} ${BANNER_TONES[tone]} ${tone === "system" || tone === "stop" ? "halftone-light" : ""} ${tone === "check" ? "relative pt-8" : ""}`}
+      role="alert"
+      data-testid={testId ?? `gate-banner-${tone}`}
+    >
+      {tone === "check" && <span aria-hidden="true" className="absolute inset-x-0 top-0 h-3 border-b-[3px] border-ink bg-[repeating-linear-gradient(135deg,#0a0a0a_0_12px,#fbbf24_12px_24px)]" />}
+      {glyph && (
+        <span
+          aria-hidden="true"
+          data-testid="gate-banner-icon"
+          className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-full border-[5px] font-display text-5xl leading-none sm:h-20 sm:w-20 sm:text-6xl ${tone === "check" ? "border-ink bg-ink text-amber-400" : "border-white bg-white/15"}`}
+        >
+          {glyph}
+        </span>
+      )}
+      <div className="min-w-0">
+        {kicker && <p className="mb-1 font-display text-2xl leading-none tracking-wide sm:text-3xl">{kicker}</p>}
+        <p className="font-display text-5xl leading-[0.95] sm:text-6xl">{title}</p>
+        {sub && <p className="mt-2 text-lg font-bold">{sub}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** Banner-slot status while linking wristbands (replaces ALREADY CHECKED IN, which is only for a fresh lookup scan). */
+function LinkBanner({ account, msg, linking }: { account: AccountSummary; msg: { ok: boolean; text: string; title?: string } | null; linking: boolean }) {
+  const active = account.wristbands.filter((w) => w.active).length;
+  const done = active >= account.headcount;
+  const kicker = `LINKING BANDS · ${active}/${account.headcount}${done ? " · ALL LINKED" : ""}`;
+  if (msg && !msg.ok) return <Banner tone="check" kicker={kicker} title={msg.title ?? "BAND NOT LINKED"} sub={msg.text} testId="gate-link-banner" />;
+  if (msg?.ok)
+    return (
+      <Banner
+        tone="go"
+        kicker={kicker}
+        title={msg.title ?? "BAND LINKED"}
+        sub={msg.title ? msg.text : done ? `All ${account.headcount} wristbands linked to ${account.name}.` : linking ? "Scan the next band." : `${account.headcount - active} still to link.`}
+        testId="gate-link-banner"
+      />
+    );
+  return <Banner tone="go" icon={null} kicker={kicker} title="SCAN THE NEXT BAND" sub={`Linking to ${account.name}. Add a label (optional), then scan the band.`} testId="gate-link-banner" />;
+}
+
+/** Full-width STOP after a sync found an offline double admit (the pass was used on two tablets). */
+function DoubleAdmitStop({ conflicts, onAck }: { conflicts: Conflict[]; onAck: () => void }) {
+  const extra = conflicts.reduce((n, c) => n + c.extra, 0);
+  return (
+    <section role="alert" aria-live="assertive" className="poster-card halftone-light mb-4 bg-chili px-5 py-4 text-white" data-testid="double-admit-stop">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="font-display text-5xl leading-none sm:text-6xl">STOP · DOUBLE ADMIT</p>
+          <p className="mt-2 text-lg font-extrabold">
+            While offline, {conflicts.length === 1 ? "this pass was" : "these passes were"} also used on another tablet or online: {extra} extra {extra === 1 ? "person" : "people"} got in. Tell the supervisor now. The office has been alerted.
+          </p>
+          <ul className="mt-3 flex flex-wrap gap-2">
+            {conflicts.map((c, i) => (
+              <li key={`${c.ref}-${i}`} className="border-[3px] border-ink bg-white px-3 py-1 font-bold text-ink">
+                <span className="font-mono">{c.ref}</span> · {c.name} · <span className="font-display text-xl text-chili">+{c.extra} extra</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <button type="button" onClick={onAck} className="poster-btn min-h-14 shrink-0 bg-white px-4 text-lg text-ink">
+          Supervisor told · dismiss
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** "How many entering now?" stepper + the admit button. */
+function AdmitControl({ max, label, busy, onAdmit, offline }: { max: number; label: (n: number) => string; busy?: boolean; onAdmit: (n: number) => void; offline?: boolean }) {
+  const [n, setN] = useState(max);
+  const v = Math.min(Math.max(1, n), max);
+  return (
+    <div className="mt-5 space-y-3" data-testid="admit-control">
+      {max > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-ink bg-sand px-3 py-2">
+          <span id="admit-count-label" className="text-sm font-extrabold uppercase tracking-widest">
+            How many entering now?
+          </span>
+          <div className="flex items-center gap-2" role="group" aria-labelledby="admit-count-label">
+            <button type="button" onClick={() => setN(v - 1)} disabled={v <= 1} className="poster-btn min-h-14 w-14 bg-white px-0 text-4xl text-ink" aria-label="One fewer">
+              −
+            </button>
+            <output className="w-16 text-center font-display text-5xl leading-none" aria-live="polite" data-testid="admit-count">
+              {v}
+            </output>
+            <button type="button" onClick={() => setN(v + 1)} disabled={v >= max} className="poster-btn min-h-14 w-14 bg-white px-0 text-4xl text-ink" aria-label="One more">
+              +
+            </button>
+            <span className="text-sm font-bold">of {max}</span>
+          </div>
+        </div>
+      )}
+      <button type="button" disabled={busy} onClick={() => onAdmit(v)} className={`poster-btn min-h-24 w-full bg-sun text-ink ${offline ? "text-5xl" : "text-6xl"}`} data-testid="admit-btn">
+        {busy ? "Checking in…" : label(v)}
+      </button>
     </div>
   );
 }
@@ -587,65 +821,99 @@ function headcountText(a: { passType: AccountSummary["passType"]; headcount: num
   return `${a.headcount} ${a.headcount === 1 ? "person" : "people"}`;
 }
 
+const ppl = (n: number) => `${n} ${n === 1 ? "person" : "people"}`;
+
+type BannerSpec = { tone: BannerTone; title: string; sub?: string; kicker?: string };
+
+/** Verdict for a pass with `admitted` of `headcount` already in. Shared by the online and offline views. */
+function admitVerdict(o: { admitted: number; headcount: number; via: "qr" | "wb"; offline: boolean }): BannerSpec | null {
+  const remaining = o.headcount - o.admitted;
+  const off = o.offline ? " · OFFLINE" : "";
+  if (o.admitted <= 0) return null;
+  if (o.via === "wb") return { tone: "go", title: `WRISTBAND OK · RE-ENTRY${off}`, sub: "Band linked to a checked-in pass. Wave through." };
+  if (remaining <= 0)
+    return { tone: "stop", kicker: `ALREADY CHECKED IN · ALL ${o.headcount} ADMITTED${off}`, title: "DO NOT ADMIT", sub: "Everyone on this pass is already in. Re-entry by wristband only." };
+  return { tone: "check", kicker: `ALREADY CHECKED IN${off}`, title: `${o.admitted} OF ${o.headcount} ALREADY IN`, sub: `Admit up to ${remaining} more ${remaining === 1 ? "person" : "people"}. People already in re-enter by wristband.` };
+}
+
 function OnlineResult({
   view,
   today,
   busy,
   queuedMark,
   onCheckIn,
+  linkBanner,
 }: {
   view: Extract<View, { src: "online" }>;
   today: string;
   busy: boolean;
   queuedMark?: LocalMark;
-  onCheckIn: (a: AccountSummary) => void;
+  onCheckIn: (a: AccountSummary, count: number) => void;
+  /** While linking wristbands: replaces the scan verdict (no ALREADY CHECKED IN warning per band). */
+  linkBanner?: ReactNode;
 }) {
   const o = view.outcome;
   const a = o.account;
-  let banner: { tone: keyof typeof BANNER_TONES; title: string; sub?: string };
+  let banner: BannerSpec;
+  let remaining = 0;
   if (o.ok && a) {
-    if (a.status === "checked_in") {
-      const t = a.checkedInAt ? formatJmTime(new Date(a.checkedInAt)) : "";
-      banner = view.justCheckedIn
-        ? { tone: "ok", title: `CHECKED IN ${t ? `AT ${t}` : ""}`, sub: "Welcome to Sunny Beach! Link wristbands below if needed." }
-        : { tone: "warn", title: `ALREADY CHECKED IN ${t ? `AT ${t}` : ""}`, sub: "Do not check in again. Scan the wristband or check the booking name." };
-    } else if (queuedMark?.queued) {
-      banner = { tone: "queued", title: "QUEUED — WILL SYNC", sub: `Checked in offline on this tablet at ${formatJmTime(new Date(queuedMark.at))}.` };
+    const queued = queuedMark?.queued ? (queuedMark.count ?? a.headcount) : 0;
+    const admitted = Math.min(a.headcount, (a.status === "checked_in" ? a.admittedCount : 0) + queued);
+    remaining = a.status === "expired" || a.visitDate !== today ? 0 : a.headcount - admitted;
+    const t = a.checkedInAt ? formatJmTime(new Date(a.checkedInAt)) : "";
+    if (view.justCheckedIn && a.status === "checked_in") {
+      banner = {
+        tone: "go",
+        title: remaining > 0 ? `CHECKED IN ${admitted} OF ${a.headcount}` : `CHECKED IN ${t ? `AT ${t}` : ""}`,
+        sub:
+          remaining > 0
+            ? `Welcome! ${ppl(remaining)} still to come on this QR. Link wristbands below.`
+            : `All ${ppl(a.headcount)} admitted. Welcome to Sunny Beach! Link wristbands below.`,
+      };
+    } else if (queued > 0 && a.status !== "checked_in" && remaining <= 0) {
+      banner = { tone: "queued", title: "QUEUED — WILL SYNC", sub: `Checked in offline on this tablet at ${formatJmTime(new Date(queuedMark!.at))}. Do not check in again.` };
     } else {
-      banner = { tone: "ok", title: "VALID · READY TO CHECK IN", sub: "Confirm the name and headcount, then tap CHECK IN." };
+      banner = admitVerdict({ admitted, headcount: a.headcount, via: a.via === "wristband" ? "wb" : "qr", offline: false }) ?? {
+        tone: "go",
+        title: "VALID · READY TO CHECK IN",
+        sub: "Confirm the name, then how many are entering now.",
+      };
+      if (a.via === "wristband") remaining = 0; // admits are on the booking QR
     }
+    if (view.notice && !view.justCheckedIn) banner = { ...banner, sub: `${view.notice} ${banner.sub ?? ""}`.trim() };
   } else {
     switch (o.result) {
       case "not_yet_valid":
-        banner = { tone: "warn", title: `NOT VALID UNTIL ${a ? formatJmDate(a.visitDate, { weekday: "short", day: "numeric", month: "short" }).toUpperCase() : ""}`, sub: o.message };
+        banner = { tone: "check", title: `NOT VALID UNTIL ${a ? formatJmDate(a.visitDate, { weekday: "short", day: "numeric", month: "short" }).toUpperCase() : ""}`, sub: o.message };
         break;
       case "expired":
-        banner = { tone: "ink", title: "EXPIRED", sub: o.message };
+        banner = { tone: "stop", kicker: "EXPIRED", title: "DO NOT ADMIT", sub: o.message };
         break;
       case "cancelled":
-        banner = { tone: "ink", title: "CANCELLED", sub: "This booking was cancelled or never paid. Do not admit." };
+        banner = { tone: "stop", kicker: "CANCELLED", title: "DO NOT ADMIT", sub: "This booking was cancelled or never paid." };
         break;
       case "deactivated":
-        banner = { tone: "ink", title: "WRISTBAND DEACTIVATED", sub: "This band was reported lost. Do not accept it." };
+        banner = { tone: "stop", kicker: "WRISTBAND DEACTIVATED", title: "DO NOT ADMIT", sub: "This band was reported lost. Do not accept it." };
         break;
       case "unlinked":
-        banner = { tone: "warn", title: "BAND NOT LINKED", sub: "Blank wristband. Scan the guest's booking QR first, then link it." };
+        banner = { tone: "check", title: "BAND NOT LINKED", sub: "Blank wristband. Scan the guest's booking QR first, then link it." };
         break;
       case "rate_limited":
-        banner = { tone: "warn", title: "SLOW DOWN", sub: o.message };
+        banner = { tone: "system", title: "SLOW DOWN", sub: o.message };
         break;
       case "bad_signature":
-        banner = { tone: "ink", title: "INVALID CODE", sub: "Forged or damaged code. Do not admit. Ask for the booking email." };
+        banner = { tone: "stop", kicker: "INVALID CODE · FORGED OR DAMAGED", title: "DO NOT ADMIT", sub: "Ask for the booking email." };
         break;
       default:
-        banner = { tone: "ink", title: "INVALID", sub: "message" in o ? o.message : "Code not recognised." };
+        banner = { tone: "stop", kicker: "INVALID", title: "DO NOT ADMIT", sub: "message" in o ? o.message : "Code not recognised." };
     }
   }
-  const canCheckIn = o.ok && a && a.status === "pending" && a.visitDate === today && !queuedMark;
+  const canAdmit = o.ok && a && remaining > 0 && !view.justCheckedIn;
+  const first = a?.status === "pending";
 
   return (
     <div className="space-y-4">
-      <Banner {...banner} />
+      {linkBanner ?? <Banner {...banner} />}
       {a && (
         <div className="poster-card bg-white p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -660,17 +928,16 @@ function OnlineResult({
           <dl className="mt-4 grid grid-cols-3 gap-3 text-ink">
             <Fact label="Headcount" value={headcountText(a)} big />
             <Fact label="Date" value={formatJmDate(a.visitDate, { weekday: "short", day: "numeric", month: "short", year: "numeric" })} />
-            <Fact label="Status" value={a.status === "checked_in" ? `Checked in${a.checkedInAt ? ` ${formatJmTime(new Date(a.checkedInAt))}` : ""}` : a.status === "pending" ? "Not checked in" : "Expired"} />
+            <Fact
+              label="Admitted"
+              value={a.status === "checked_in" ? `${a.admittedCount} of ${a.headcount}${a.checkedInAt ? ` · since ${formatJmTime(new Date(a.checkedInAt))}` : ""}` : a.status === "pending" ? "Not checked in" : "Expired"}
+            />
             <Fact
               label="Credits"
               value={a.passType === "BEACH" && a.balance === 0 ? "Entry only (no credits)" : `${formatJmd(a.balance)}${a.creditsExpired ? " · expired" : ` · until ${formatJmTime(new Date(a.creditsExpireAt))}`}`}
             />
           </dl>
-          {canCheckIn && (
-            <button type="button" disabled={busy} onClick={() => onCheckIn(a)} className="poster-btn mt-5 min-h-24 w-full bg-sun text-6xl text-ink">
-              {busy ? "Checking in…" : "CHECK IN"}
-            </button>
-          )}
+          {canAdmit && <AdmitControl max={remaining} busy={busy} onAdmit={(n) => onCheckIn(a, n)} label={(n) => (first ? (n === a.headcount ? "CHECK IN" : `CHECK IN ${n}`) : `ADMIT ${n} MORE`)} />}
         </div>
       )}
     </div>
@@ -689,37 +956,50 @@ function Fact({ label, value, big = false }: { label: string; value: string; big
 function OfflineResult({
   view,
   marks,
+  known,
   manifest,
   onCheckIn,
 }: {
   view: Extract<View, { src: "offline" }>;
   marks: Record<string, LocalMark>;
+  known: LocalKnown;
   manifest: LoadedManifest | null;
-  onCheckIn: (e: ManifestEntry) => void;
+  onCheckIn: (e: ManifestEntry, count: number) => void;
 }) {
   const l = view.lookup;
   const tag = <p className="mb-2 inline-block border-[3px] border-ink bg-ink px-2 py-0.5 font-display text-lg text-sun">OFFLINE MODE · cached list</p>;
-  if (l.kind === "invalid") return <div>{tag}<Banner tone="ink" title="INVALID CODE" sub="Not a Sunny Beach Inn code." /></div>;
+  if (l.kind === "invalid") return <div>{tag}<Banner tone="stop" kicker="INVALID CODE" title="DO NOT ADMIT" sub="Not a Sunny Beach Inn code." /></div>;
   if (l.kind === "no_manifest")
-    return <div>{tag}<Banner tone="ink" title="NO OFFLINE LIST" sub="This tablet has no cached list for today. Reconnect to the internet, or call the office." /></div>;
+    return <div>{tag}<Banner tone="system" title="NO OFFLINE LIST" sub="This tablet has no cached list for today. Reconnect to the internet, or call the office." /></div>;
   if (l.kind === "stale_manifest")
-    return <div>{tag}<Banner tone="ink" title="OFFLINE LIST IS OLD" sub={`Cached list is for ${formatJmDate(l.manifestDate)}, not today. Reconnect to refresh it.`} /></div>;
+    return <div>{tag}<Banner tone="system" title="OFFLINE LIST IS OLD" sub={`Cached list is for ${formatJmDate(l.manifestDate)}, not today. Reconnect to refresh it.`} /></div>;
   if (l.kind === "not_listed")
     return (
       <div>
         {tag}
-        <Banner tone="ink" title="NOT IN TODAY'S LIST" sub="Not a valid code for today (wrong date, cancelled, deactivated band or forged). Recheck when back online." />
+        <Banner tone="stop" kicker="NOT IN TODAY'S LIST" title="DO NOT ADMIT" sub="Not a valid code for today (wrong date, cancelled, deactivated band or forged). Recheck when back online." />
+        <p className="mt-3 border-[3px] border-ink bg-sun px-4 py-3 font-bold">If this band was linked in the last few minutes, check the guest&apos;s QR.</p>
       </div>
     );
 
   const e = l.entry;
   const mark = marks[e.accountId];
-  let banner: { tone: keyof typeof BANNER_TONES; title: string; sub?: string };
-  if (view.justQueued && mark) banner = { tone: "queued", title: "QUEUED — WILL SYNC", sub: `Checked in offline at ${formatJmTime(new Date(mark.at))}. It syncs automatically when the internet is back.` };
-  else if (mark) banner = { tone: "warn", title: "ALREADY CHECKED IN (OFFLINE)", sub: `This tablet checked them in at ${formatJmTime(new Date(mark.at))}${mark.queued ? " (waiting to sync)" : ""}.` };
-  else if (e.status === "checked_in") banner = { tone: "warn", title: "ALREADY CHECKED IN", sub: "Checked in before the connection dropped. Do not check in again." };
-  else banner = { tone: "ok", title: "VALID TODAY · OFFLINE", sub: "Confirm the name and headcount, then tap CHECK IN. It will sync later." };
-  const canCheckIn = e.status === "pending" && !mark;
+  const { admitted, remaining } = effectiveAdmits(e, known, mark);
+  let banner: BannerSpec;
+  if (view.justQueued && mark?.queued)
+    banner = {
+      tone: "queued",
+      title: "QUEUED — WILL SYNC",
+      sub: `Checked in offline at ${formatJmTime(new Date(mark.at))} · ${admitted} of ${e.headcount} in${remaining > 0 ? ` · ${remaining} still to come` : ""}. It syncs automatically when the internet is back.`,
+    };
+  else
+    banner = admitVerdict({ admitted, headcount: e.headcount, via: e.t, offline: true }) ?? {
+      tone: "go",
+      title: "VALID TODAY · OFFLINE",
+      sub: "Confirm the name, then how many are entering now. It will sync later.",
+    };
+  if (!view.justQueued && mark?.queued && admitted > 0) banner = { ...banner, sub: `${banner.sub ?? ""} This tablet admitted some of them offline at ${formatJmTime(new Date(mark.at))} (waiting to sync).`.trim() };
+  const canAdmit = remaining > 0 && e.t === "qr" && !view.justQueued;
 
   return (
     <div className="space-y-4">
@@ -738,14 +1018,13 @@ function OfflineResult({
           <span className="border-[3px] border-ink bg-sun px-3 py-1 font-display text-2xl">{e.pass}</span>
         </div>
         <dl className="mt-4 grid grid-cols-3 gap-3">
-          <Fact label="Headcount" value={`${e.headcount} ${e.headcount === 1 ? "person" : "people"}`} big />
+          <Fact label="Headcount" value={e.passType ? headcountText({ passType: e.passType, headcount: e.headcount, adults: e.adults ?? 0, children: e.children ?? 0 }) : ppl(e.headcount)} big />
           <Fact label="Date" value={manifest ? formatJmDate(manifest.manifest.date, { weekday: "short", day: "numeric", month: "short" }) : "Today"} />
+          <Fact label="Admitted" value={admitted > 0 ? `${admitted} of ${e.headcount}` : "Not checked in"} />
           <Fact label="Credits" value="Shown when online" />
         </dl>
-        {canCheckIn && (
-          <button type="button" onClick={() => onCheckIn(e)} className="poster-btn mt-5 min-h-24 w-full bg-sun text-5xl text-ink">
-            CHECK IN (OFFLINE)
-          </button>
+        {canAdmit && (
+          <AdmitControl max={remaining} offline onAdmit={(n) => onCheckIn(e, n)} label={(n) => (admitted === 0 ? (n === e.headcount ? "CHECK IN (OFFLINE)" : `CHECK IN ${n} (OFFLINE)`) : `ADMIT ${n} MORE (OFFLINE)`)} />
         )}
       </div>
     </div>
@@ -756,7 +1035,6 @@ function WristbandPanel({
   account,
   mode,
   busy,
-  msg,
   confirmId,
   onStartLink,
   onAskDeactivate,
@@ -765,7 +1043,6 @@ function WristbandPanel({
   account: AccountSummary;
   mode: "lookup" | "link";
   busy: boolean;
-  msg: { ok: boolean; text: string } | null;
   confirmId: string | null;
   onStartLink: () => void;
   onAskDeactivate: (id: string | null) => void;
@@ -812,15 +1089,10 @@ function WristbandPanel({
         ) : (
           <p className="border-[3px] border-dashed border-ink px-3 py-3 font-bold">No wristbands linked yet.</p>
         )}
-        {msg && (
-          <p role="status" className={`border-[3px] border-ink px-4 py-3 font-bold ${msg.ok ? "bg-turquoise" : "bg-coral text-white"}`}>
-            {msg.text}
-          </p>
-        )}
         {full ? (
           <p className="border-[3px] border-ink bg-sun px-3 py-2 font-bold">All {account.headcount} wristbands linked. Deactivate a lost band to link a replacement.</p>
         ) : mode === "link" ? (
-          <p className="border-[3px] border-ink bg-coral px-3 py-2 font-display text-2xl text-white">Scanner is in LINK mode — scan the next band</p>
+          <p className="border-[3px] border-ink bg-turquoise px-3 py-2 font-display text-2xl text-ink">Scanner is in LINK mode — scan the next band</p>
         ) : (
           <button type="button" onClick={onStartLink} className="poster-btn min-h-16 w-full bg-coral text-3xl text-white">
             Link wristbands ({account.headcount - active} left)
@@ -839,16 +1111,20 @@ const SYNC_TONE: Record<SyncResult["result"], string> = {
   not_confirmed: "bg-ink text-sun",
   not_found: "bg-ink text-sun",
   other_staff: "bg-sand",
+  bad_count: "bg-ink text-sun",
+  too_many: "bg-ink text-sun",
   error: "bg-ink text-sun",
 };
 const SYNC_LABEL: Record<SyncResult["result"], string> = {
   ok: "Synced",
   duplicate_event: "Already synced",
-  already_checked_in: "Conflict",
+  already_checked_in: "Double admit",
   wrong_date: "Wrong date",
   not_confirmed: "Not confirmed",
   not_found: "Not found",
   other_staff: "Kept",
+  bad_count: "Invalid",
+  too_many: "Invalid",
   error: "Retry",
 };
 

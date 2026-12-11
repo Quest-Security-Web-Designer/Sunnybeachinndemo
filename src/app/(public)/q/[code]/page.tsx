@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { clientIp } from "@/lib/auth";
+import { DIRECTIONS_URL, INN } from "@/lib/business";
 import { formatJmd } from "@/lib/money";
 import { PASS_NAMES } from "@/lib/passes";
 import { resolveScan } from "@/lib/scan";
@@ -45,12 +46,28 @@ export default async function QrStatusPage({ params }: { params: Promise<{ code:
   }
 
   switch (r.result) {
-    case "not_yet_valid":
+    case "not_yet_valid": {
+      const shortDate = formatJmDate(a!.visitDate, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
       return (
-        <Poster tone="bg-sun" kicker={pass ?? ""} title={`This QR code is not valid until ${formatJmDate(a!.visitDate, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}`}>
-          <p className="font-bold">Bring it to the gate on {formatJmDate(a!.visitDate)}. See you at Cutlass Bay!</p>
+        <Poster tone="bg-turquoise" kicker={pass ?? ""} title="You're all set ✓">
+          <p className="font-display text-5xl leading-none sm:text-6xl" data-testid="visit-date">
+            {formatJmDate(a!.visitDate, { weekday: "short", day: "numeric", month: "short" })}
+          </p>
+          <p className="mt-4 border-[3px] border-ink bg-white p-3 font-bold">
+            This QR code is not valid until {shortDate}. Bring it to the gate on the day and we&apos;ll check you in.
+          </p>
+          <p className="mt-3 font-bold">See you at Cutlass Bay!</p>
+          <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+            <a href={DIRECTIONS_URL} target="_blank" rel="noopener noreferrer" className="poster-btn bg-sun">
+              Get directions
+            </a>
+            <a href={INN.whatsappUrl} className="poster-btn bg-[#25D366] text-ink">
+              WhatsApp us
+            </a>
+          </div>
         </Poster>
       );
+    }
     case "expired":
       return (
         <Poster tone="bg-ink text-sand" kicker={pass ?? ""} title="Expired" icon="✕">

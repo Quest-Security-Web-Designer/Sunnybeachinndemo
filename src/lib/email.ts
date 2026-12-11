@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { Resend } from "resend";
 import { prisma } from "./db";
 import { env } from "./env";
-import { INN } from "./business";
+import { DIRECTIONS_URL, INN, calendarUrl } from "./business";
 import { formatJmd } from "./money";
 import { PASS_NAMES, passIncludes } from "./passes";
 import { getSettings } from "./settings";
@@ -43,17 +43,18 @@ export async function buildConfirmationEmail(bookingId: string) {
   const expiry = formatHhmm(settings.creditExpiryTime);
   const subject = `You're booked! ${PASS_NAMES[b.passType]} · ${formatJmDate(visit, { weekday: "short", day: "numeric", month: "short" })} · ${b.ref}`;
 
+  const calUrl = calendarUrl(visit, `${INN.name}: ${PASS_NAMES[b.passType]} (${b.ref})`, "Show your gate QR (in your confirmation email) on arrival.");
   const row = (k: string, v: string) => `<tr><td style="padding:6px 0;color:#5b4a2e;font-size:14px">${k}</td><td style="padding:6px 0;text-align:right;font-weight:700;font-size:14px;color:#0A0A0A">${v}</td></tr>`;
 
   const html = `<!doctype html><html><body style="margin:0;background:#F6E7C8;font-family:Arial,Helvetica,sans-serif;color:#0A0A0A">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F6E7C8"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:4px solid #0A0A0A">
 <tr><td style="background:#FFC72C;padding:28px 24px;border-bottom:4px solid #0A0A0A">
-  <div style="font-family:Impact,'Arial Narrow Bold',Arial,sans-serif;font-size:44px;line-height:1;text-transform:uppercase;letter-spacing:1px;color:#0A0A0A">Sunny Beach Inn</div>
+  <div style="font-family:Impact,'Arial Black','Arial Narrow Bold',Arial,sans-serif;font-weight:900;font-size:44px;line-height:1;text-transform:uppercase;letter-spacing:1px;color:#0A0A0A">Sunny Beach Inn</div>
   <div style="margin-top:8px;font-weight:700;color:#FF5A36;text-transform:uppercase;letter-spacing:1px;font-size:14px">${esc(INN.tagline)}</div>
 </td></tr>
 <tr><td style="background:#007A87;padding:18px 24px;color:#ffffff">
-  <div style="font-family:Impact,'Arial Narrow Bold',Arial,sans-serif;font-size:30px;text-transform:uppercase;line-height:1.05">You're booked, ${esc(b.customerName.split(" ")[0])}!</div>
+  <div style="font-family:Impact,'Arial Black','Arial Narrow Bold',Arial,sans-serif;font-weight:900;font-size:30px;text-transform:uppercase;line-height:1.05">You're booked, ${esc(b.customerName.split(" ")[0])}!</div>
   <div style="margin-top:6px;font-size:15px">${esc(PASS_NAMES[b.passType])} · ${esc(formatJmDate(visit))}</div>
 </td></tr>
 <tr><td align="center" style="padding:24px">
@@ -63,7 +64,7 @@ export async function buildConfirmationEmail(bookingId: string) {
   <div style="margin-top:10px"><a href="${confirmUrl}" style="color:#007A87;font-weight:700">View your booking online</a></div>
 </td></tr>
 <tr><td style="padding:0 24px 8px">
-  <div style="font-family:Impact,'Arial Narrow Bold',Arial,sans-serif;font-size:22px;text-transform:uppercase;border-bottom:3px solid #FFC72C;padding-bottom:4px">Receipt</div>
+  <div style="font-family:Impact,'Arial Black','Arial Narrow Bold',Arial,sans-serif;font-weight:900;font-size:22px;text-transform:uppercase;border-bottom:3px solid #FFC72C;padding-bottom:4px">Receipt</div>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
     ${row("Booking", esc(b.ref))}
     ${row("Pass", esc(PASS_NAMES[b.passType]))}
@@ -77,7 +78,7 @@ export async function buildConfirmationEmail(bookingId: string) {
   </table>
 </td></tr>
 <tr><td style="padding:8px 24px 8px">
-  <div style="font-family:Impact,'Arial Narrow Bold',Arial,sans-serif;font-size:22px;text-transform:uppercase;border-bottom:3px solid #19C3C9;padding-bottom:4px">What's included</div>
+  <div style="font-family:Impact,'Arial Black','Arial Narrow Bold',Arial,sans-serif;font-weight:900;font-size:22px;text-transform:uppercase;border-bottom:3px solid #19C3C9;padding-bottom:4px">What's included</div>
   <ul style="padding-left:20px;font-size:14px;line-height:1.45">${includes}</ul>
 </td></tr>
 ${b.creditsJmd > 0 ? `<tr><td style="padding:8px 24px">
@@ -86,7 +87,8 @@ ${b.creditsJmd > 0 ? `<tr><td style="padding:8px 24px">
   1 credit = J$1. Spend them at Marhaba, Club Inn Bar and Club Inn Night Club on ${esc(formatJmDate(visit))} only. Unused credits expire at ${esc(expiry)} (Jamaica time) and are not refunded.
   </div></td></tr>` : ""}
 <tr><td style="padding:16px 24px 8px;font-size:14px;line-height:1.5">
-  <strong>Find us:</strong> ${esc(INN.address)} (${esc(INN.locationNote.toLowerCase())}).<br>
+  <strong>Find us:</strong> ${esc(INN.address)}. ${esc(INN.locationNote)}.<br>
+  <div style="margin:10px 0 12px"><a href="${esc(DIRECTIONS_URL)}" style="display:inline-block;background:#FFC72C;color:#0A0A0A;border:3px solid #0A0A0A;padding:8px 14px;font-weight:900;text-decoration:none;text-transform:uppercase;font-size:13px;margin:0 8px 8px 0">Get directions</a><a href="${esc(calUrl)}" style="display:inline-block;background:#ffffff;color:#0A0A0A;border:3px solid #0A0A0A;padding:8px 14px;font-weight:900;text-decoration:none;text-transform:uppercase;font-size:13px;margin:0 8px 8px 0">Add to calendar</a></div>
   <strong>WhatsApp / phone:</strong> <a href="${INN.whatsappUrl}" style="color:#007A87">${INN.phone}</a><br>
   <strong>Email:</strong> <a href="mailto:${INN.email}" style="color:#007A87">${INN.email}</a><br>
   <strong>Instagram:</strong> <a href="${INN.instagramUrl}" style="color:#007A87">${INN.instagram}</a> · <a href="${INN.website}" style="color:#007A87">${INN.websiteLabel}</a>

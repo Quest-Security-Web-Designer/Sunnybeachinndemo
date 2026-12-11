@@ -51,9 +51,12 @@
     letter-spacing: 0.01em;
     line-height: 0.92;
   }
+  /* Two-tone focus ring: a white halo in the offset gap plus an ink outline, so it reads on sun,
+     sand, coral, teal and white (ink ring) as well as on ink/night/club (white halo). */
   :focus-visible {
-    outline: 3px solid var(--color-coral);
-    outline-offset: 2px;
+    outline: 3px solid var(--color-ink);
+    outline-offset: 3px;
+    box-shadow: 0 0 0 3px #fff;
   }
 }
 
@@ -66,6 +69,9 @@
   .poster-btn {
     @apply inline-flex items-center justify-center gap-2 px-5 py-3 font-display text-xl uppercase tracking-wide border-[3px] border-ink transition-transform select-none;
     box-shadow: 4px 4px 0 var(--color-ink);
+  }
+  .poster-btn:focus-visible {
+    box-shadow: 0 0 0 3px #fff;
   }
   .poster-btn:active {
     transform: translate(3px, 3px);

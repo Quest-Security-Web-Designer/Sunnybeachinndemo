@@ -44,3 +44,28 @@ export async function simRefund(provider: string, ref: string, amountJmd: number
   const now = await prisma.simTransaction.findUnique({ where: { ref } });
   return now?.status === "refunded" ? { ok: true } : { ok: false, message: "Not refundable" };
 }
+
+export const PAYMENT_LINK_EXPIRED = "This payment link has expired. Please book again.";
+
+/**
+ * The simulated provider refuses to take money once our booking's hard payment deadline has passed
+ * (hold + grace, see bookings.ts), like a real hosted payment link that times out.
+ */
+export async function simPaymentExpired(paymentId: string): Promise<boolean> {
+  const p = await prisma.payment.findUnique({ where: { id: paymentId }, select: { booking: { select: { status: true, holdExpiresAt: true } } } });
+  const b = p?.booking;
+  if (!b || b.status !== "pending_payment") return false;
+  return paymentDeadlinePassed(b.holdExpiresAt);
+}
+
+/** Grace after the capacity hold lapses during which a payment may still complete (re-checked against price and capacity). */
+export const PAYMENT_GRACE_MINUTES = 15;
+
+export function paymentDeadline(holdExpiresAt: Date | null): Date | null {
+  return holdExpiresAt ? new Date(holdExpiresAt.getTime() + PAYMENT_GRACE_MINUTES * 60_000) : null;
+}
+
+export function paymentDeadlinePassed(holdExpiresAt: Date | null, now: Date = new Date()): boolean {
+  const d = paymentDeadline(holdExpiresAt);
+  return !!d && now.getTime() > d.getTime();
+}

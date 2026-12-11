@@ -111,21 +111,30 @@ export function SettingsForm({ initial, providers }: { initial: S; providers: { 
             <span className="text-xs font-bold">= {/^\d{2}:\d{2}$/.test(s.creditExpiryTime) ? formatHhmm(s.creditExpiryTime) : "—"} on the visit day. Leftover credits are forfeited.</span>
           </label>
           <div className="border-[3px] border-ink bg-white p-3 text-sm font-semibold text-ink">
-            <p className="font-extrabold uppercase">Vercel Cron</p>
-            <p>
-              The expiry job in <code className="font-mono">vercel.json</code> runs at <b>22:00 UTC = 5:00 PM Jamaica</b> (<code className="font-mono">0 22 * * *</code>).
-            </p>
+            <p className="font-extrabold">Credits expire automatically at 5:00 PM every day.</p>
             {cronChanged && cron && (
               <p className="mt-1 font-extrabold text-chili">
-                If you change the time, change the schedule in vercel.json to <code className="font-mono">{cron}</code> and redeploy.
+                You&apos;ve picked a different time. Ask your developer to update the automatic run time so it matches.
               </p>
             )}
+            <details className="mt-2 text-xs">
+              <summary className="cursor-pointer font-extrabold uppercase tracking-wider text-ink/70">Technical</summary>
+              <p className="mt-1">
+                The expiry job is scheduled in <code className="font-mono">vercel.json</code> at 22:00 UTC (<code className="font-mono">0 22 * * *</code>).
+                {cronChanged && cron && (
+                  <>
+                    {" "}
+                    For this time it should be <code className="font-mono">{cron}</code>, then redeploy.
+                  </>
+                )}
+              </p>
+            </details>
           </div>
         </Card>
         <Card title="Exchange rate">
           {num("usdToJmdRate", "USD → JMD rate", undefined, "JMD per US$1")}
           <div className="flex flex-col gap-2 text-sm font-semibold">
-            <span className="self-start border-[3px] border-ink bg-sun px-2 py-1 font-display text-xl">ASSUMPTION · OWNER TO CONFIRM</span>
+            <span className="self-start border-[3px] border-ink bg-sun px-2 py-1 font-display text-xl">Exchange rate – confirm it&apos;s right</span>
             <p>Used by &quot;Reprice from USD&quot; on the menu editor (rounded to the nearest J$10). Changing it does not reprice menus automatically.</p>
             {Number.isFinite(s.usdToJmdRate) && <p>Example: US$14 → {formatJmd(Math.round((14 * s.usdToJmdRate) / 10) * 10)}</p>}
           </div>

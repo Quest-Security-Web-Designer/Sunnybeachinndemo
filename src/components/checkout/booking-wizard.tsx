@@ -5,6 +5,8 @@ import { api, ApiError } from "@/lib/client";
 import { formatJmd } from "@/lib/money";
 import { addDaysStr, formatLongDate, monthGrid, monthLabel, monthStart, shiftMonth } from "./dates";
 import { LynkMark, CardMarks } from "./marks";
+import { creditValueLine } from "@/lib/pass-value";
+import { INN } from "@/lib/business";
 
 type PassType = "FAMILY" | "DAY" | "BEACH";
 type Provider = "wipay" | "lynk";
@@ -35,10 +37,11 @@ const PASS_STYLE: Record<PassType, { on: string; chip: string; blurb: string }> 
 
 const STEPS = ["Pass", "Date", "People", "Details", "Pay"] as const;
 
-export function BookingWizard({ config, initialPass }: { config: WizardConfig; initialPass: PassType | null }) {
+export function BookingWizard({ config, initialPass, initialDate = null }: { config: WizardConfig; initialPass: PassType | null; initialDate?: string | null }) {
   const [step, setStep] = useState(initialPass ? 2 : 1);
   const [pass, setPass] = useState<PassType | null>(initialPass);
-  const [date, setDate] = useState<string | null>(null);
+  // "Book again" links carry the date; it is dropped below if it's no longer bookable.
+  const [date, setDate] = useState<string | null>(initialDate && initialDate >= config.today && initialDate <= config.lastBookable ? initialDate : null);
   const [family, setFamily] = useState(2);
   const [adults, setAdults] = useState(1);
   const [children, setChildren] = useState(0);
@@ -48,6 +51,9 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
   const [provider, setProvider] = useState<Provider | null>(config.providers.length === 1 ? config.providers[0] : null);
   const [agree, setAgree] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Errors from the Pay button: shown right above it (not at the top of a long page). */
+  const [payError, setPayError] = useState<{ message: string; code?: string } | null>(null);
+  const payErrorRef = useRef<HTMLDivElement>(null);
   const [submitting, setSubmitting] = useState(false);
   const [avail, setAvail] = useState<Map<string, Day>>(() => new Map(config.initialAvailability.map((d) => [d.date, d])));
   const [month, setMonth] = useState(monthStart(config.today));
@@ -111,6 +117,7 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
 
   function go(n: number) {
     setError(null);
+    setPayError(null);
     setStep(n);
     requestAnimationFrame(() => topRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
@@ -125,17 +132,24 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
     go(2);
   }
 
-  const detailsError = useMemo(() => {
-    if (name.trim().length < 2) return "Enter your full name.";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) return "Enter a valid email address. Your QR code is sent there.";
-    if (phone.replace(/\D/g, "").length < 7) return "Enter a phone number (WhatsApp is best).";
-    return null;
-  }, [name, email, phone]);
+  // Per-field validation, shown only once a field has been left (blur) or Next was pressed.
+  const fieldErrors = useMemo(
+    () => ({
+      name: name.trim().length < 2 ? "Enter your full name." : null,
+      email: !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim()) ? "Enter a valid email address. Your QR code is sent there." : null,
+      phone: phone.replace(/\D/g, "").length < 7 ? "Enter a phone number (WhatsApp is best)." : null,
+    }),
+    [name, email, phone],
+  );
+  const detailsError = fieldErrors.name ?? fieldErrors.email ?? fieldErrors.phone;
+  const [touched, setTouched] = useState<{ name?: boolean; email?: boolean; phone?: boolean }>({});
+  const shownError = (k: "name" | "email" | "phone") => (touched[k] ? fieldErrors[k] : null);
 
   async function submit() {
     if (!pass || !date || !provider) return;
     setSubmitting(true);
     setError(null);
+    setPayError(null);
     try {
       const r = await api<{ redirectUrl: string }>("/api/checkout", {
         pass: SLUG[pass],
@@ -159,7 +173,9 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
         topRef.current?.scrollIntoView({ behavior: "smooth" });
         return;
       }
-      setError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
+      const code = e instanceof ApiError ? (e.data as { code?: string })?.code : undefined;
+      setPayError({ message: e instanceof Error ? e.message : "Something went wrong. Please try again.", code });
+      requestAnimationFrame(() => payErrorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
     }
   }
 
@@ -167,8 +183,9 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
     <div ref={topRef} className="mx-auto max-w-3xl scroll-mt-28 px-4 pb-16 pt-6 sm:pt-10">
       <header className="mb-5">
         <p className="text-xs font-extrabold uppercase tracking-[0.25em] text-ink/70">Sunny Beach Inn · Cutlass Bay</p>
-        <h1 className="font-display text-6xl leading-[0.85] sm:text-7xl">
-          Book your <span className="text-coral [-webkit-text-stroke:2px_#0a0a0a]">beach day</span>
+        <h1 className="mt-2 font-display text-6xl leading-[0.9] tracking-[0.01em] sm:text-7xl">
+          <span className="block">Book your</span>
+          <span className="mt-1 block text-coral [-webkit-text-stroke:2px_#0a0a0a] sm:mt-1.5">beach day</span>
         </h1>
       </header>
 
@@ -204,6 +221,14 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
                       <span className="font-display text-3xl leading-none sm:text-4xl">{x.name}</span>
                       <span className="text-sm font-extrabold uppercase tracking-wide text-teal">{st.blurb}</span>
                       <span className="text-sm font-bold">{x.credits > 0 ? `${x.credits.toLocaleString("en-JM")} credits to spend on food & drinks` : "No credits. Pay at outlets by card, Lynk or cash."}</span>
+                      {x.type === "FAMILY" && (
+                        <span className="mt-1 self-start border-2 border-ink bg-turquoise px-1.5 text-[11px] font-extrabold uppercase tracking-wider text-ink">Same price for 1 to {config.familyMax} people</span>
+                      )}
+                      {creditValueLine(x.price, x.credits) && (
+                        <span className="mt-1 border-2 border-ink bg-sand px-2 py-1 text-xs font-extrabold" data-testid={`value-${x.type}`}>
+                          ↺ {creditValueLine(x.price, x.credits)}
+                        </span>
+                      )}
                     </span>
                     {selected && <span className="absolute -right-2 -top-3 rotate-6 border-[3px] border-ink bg-sun px-2 font-display text-lg">Picked</span>}
                   </button>
@@ -211,7 +236,7 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
               })}
             </div>
             <p className="mt-4 text-sm font-bold">
-              Beach Entry is entry only. The <strong>Single Day Pass</strong> includes credits.
+              <strong>Family</strong> &amp; <strong>Single Day</strong> passes load credits. <strong>Beach Entry</strong> is entry only.
             </p>
           </StepShell>
         )}
@@ -236,7 +261,11 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
             {date && (
               <p className="mt-4 border-[3px] border-ink bg-sand px-3 py-2 font-bold">
                 Selected: <span className="font-display text-2xl">{formatLongDate(date)}</span>
-                {dayInfo && dayInfo.remaining <= 20 && <span className="ml-2 text-coral">· only {dayInfo.remaining} left</span>}
+                {dayInfo && dayInfo.remaining <= 20 && (
+                  <span className="ml-2 inline-block whitespace-nowrap border-2 border-ink bg-ink px-2 py-0.5 align-middle text-sm font-extrabold uppercase text-sun" data-testid="only-left">
+                    Only {dayInfo.remaining} left
+                  </span>
+                )}
               </p>
             )}
             <Nav back={() => go(1)} next={() => go(3)} nextDisabled={!date} nextLabel="Next: people" />
@@ -249,7 +278,7 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
               <>
                 <Stepper
                   label="People on this Family Pass"
-                  hint={`1 to ${config.familyMax} people. Everyone shares one QR and one credit balance.`}
+                  hint={`Same price for 1 to ${config.familyMax} people. Everyone shares one QR and one credit balance.`}
                   value={family}
                   min={1}
                   max={Math.min(config.familyMax, remainingOnDate)}
@@ -290,7 +319,7 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
               </div>
             )}
             {Number.isFinite(remainingOnDate) && remainingOnDate <= 20 && (
-              <p className="mt-3 text-sm font-extrabold uppercase text-coral">Only {remainingOnDate} spots left on this date</p>
+              <p className="mt-3 inline-block border-2 border-ink bg-ink px-2 py-1 text-sm font-extrabold uppercase text-sun">Only {remainingOnDate} spots left on this date</p>
             )}
             <div className="mt-5 flex items-center justify-between border-t-[3px] border-dashed border-ink pt-4">
               <span className="text-sm font-extrabold uppercase tracking-wider">Total</span>
@@ -306,14 +335,17 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
               className="grid gap-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!detailsError) go(5);
+                if (!detailsError) return go(5);
+                setTouched({ name: true, email: true, phone: true });
+                const first = fieldErrors.name ? "bk-name" : fieldErrors.email ? "bk-email" : "bk-phone";
+                requestAnimationFrame(() => document.getElementById(first)?.focus());
               }}
+              noValidate
             >
-              <Field id="bk-name" label="Full name" value={name} onChange={setName} autoComplete="name" placeholder="e.g. Kemar Reid" />
-              <Field id="bk-email" label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" placeholder="you@example.com" inputMode="email" />
-              <Field id="bk-phone" label="Phone / WhatsApp" type="tel" value={phone} onChange={setPhone} autoComplete="tel" placeholder="876-555-0123" inputMode="tel" />
-              {detailsError && (name || email || phone) && <p className="text-sm font-bold text-coral">{detailsError}</p>}
-              <Nav back={() => go(3)} submit nextDisabled={!!detailsError} nextLabel="Next: review & pay" />
+              <Field id="bk-name" label="Full name" value={name} onChange={setName} onBlur={() => setTouched((t) => ({ ...t, name: true }))} error={shownError("name")} autoComplete="name" placeholder="e.g. Kemar Reid" />
+              <Field id="bk-email" label="Email" type="email" value={email} onChange={setEmail} onBlur={() => setTouched((t) => ({ ...t, email: true }))} error={shownError("email")} autoComplete="email" placeholder="you@example.com" inputMode="email" />
+              <Field id="bk-phone" label="Phone / WhatsApp" type="tel" value={phone} onChange={setPhone} onBlur={() => setTouched((t) => ({ ...t, phone: true }))} error={shownError("phone")} autoComplete="tel" placeholder="876-555-0123" inputMode="tel" />
+              <Nav back={() => go(3)} submit nextLabel="Next: review & pay" />
             </form>
           </StepShell>
         )}
@@ -328,19 +360,24 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
                 </div>
                 <p className="font-display text-4xl leading-none">{formatJmd(total)}</p>
               </div>
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 px-4 py-3 text-sm">
+              <dl className="grid grid-cols-1 gap-x-3 gap-y-1 px-4 py-3 text-sm sm:grid-cols-[auto_1fr] sm:gap-y-2">
                 <dt className="font-bold text-ink/70">People</dt>
-                <dd className="text-right font-extrabold">
+                <dd className="mb-1 font-extrabold sm:mb-0 sm:text-right">
                   {pass === "BEACH" ? `${adults} aged 12+${children ? ` · ${children} under 12` : ""}` : `${party} ${party === 1 ? "person" : "people"}`}
                 </dd>
                 <dt className="font-bold text-ink/70">Credits loaded</dt>
-                <dd className="text-right font-extrabold">{p.credits > 0 ? `${p.credits.toLocaleString("en-JM")} credits` : "None (entry only)"}</dd>
+                <dd className="mb-1 font-extrabold sm:mb-0 sm:text-right">{p.credits > 0 ? `${p.credits.toLocaleString("en-JM")} credits` : "None (entry only)"}</dd>
                 <dt className="font-bold text-ink/70">Name</dt>
-                <dd className="truncate text-right font-extrabold">{name}</dd>
-                <dt className="font-bold text-ink/70">Email</dt>
-                <dd className="truncate text-right font-extrabold">{email}</dd>
+                <dd className="mb-1 break-words font-extrabold sm:mb-0 sm:text-right">{name}</dd>
+                <dt className="font-bold text-ink/70">Email · your QR is sent here</dt>
+                <dd className="mb-1 font-extrabold sm:mb-0 sm:text-right">
+                  <span className="break-all" data-testid="review-email">{email}</span>{" "}
+                  <button type="button" onClick={() => go(4)} className="ml-1 whitespace-nowrap font-extrabold text-teal underline decoration-2 underline-offset-2">
+                    Edit
+                  </button>
+                </dd>
                 <dt className="font-bold text-ink/70">Phone</dt>
-                <dd className="text-right font-extrabold">{phone}</dd>
+                <dd className="mb-1 font-extrabold sm:mb-0 sm:text-right">{phone}</dd>
               </dl>
               <div className="border-t-[3px] border-ink bg-sand px-4 py-3">
                 <p className="font-display text-xl">What&apos;s included</p>
@@ -386,6 +423,17 @@ export function BookingWizard({ config, initialPass }: { config: WizardConfig; i
             )}
 
             <p className="mt-4 text-xs font-bold text-ink/70">We hold your spots for {config.holdMinutes} minutes while you pay. Demo site: payments are simulated, no real money moves.</p>
+
+            {payError && (
+              <div ref={payErrorRef} role="alert" data-testid="pay-error" className="mt-5 scroll-mb-40 border-[3px] border-ink bg-coral px-4 py-3 font-bold text-white shadow-[4px_4px_0_#0a0a0a]">
+                <p>{payError.message}</p>
+                {(payError.code === "rate_limited" || payError.code === "busy") && (
+                  <a href={INN.whatsappUrl} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block border-2 border-ink bg-white px-3 py-1.5 font-extrabold text-ink">
+                    Or WhatsApp us to book: <span className="whitespace-nowrap">{INN.phone}</span>
+                  </a>
+                )}
+              </div>
+            )}
 
             <div className="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
               <button type="button" onClick={() => go(4)} className="poster-btn bg-white" disabled={submitting}>
@@ -460,6 +508,15 @@ function Nav({ back, next, nextDisabled, nextLabel, submit }: { back: () => void
   );
 }
 
+function StepIcon({ plus }: { plus: boolean }) {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="square">
+      <path d="M3 12h18" />
+      {plus && <path d="M12 3v18" />}
+    </svg>
+  );
+}
+
 function Stepper({ label, hint, value, min, max, onChange }: { label: string; hint?: string; value: number; min: number; max: number; onChange: (n: number) => void }) {
   const hi = Math.max(min, max);
   useEffect(() => {
@@ -475,21 +532,33 @@ function Stepper({ label, hint, value, min, max, onChange }: { label: string; hi
         {hint && <p className="mt-1 text-xs font-bold">{hint}</p>}
       </div>
       <div className="flex items-center" role="group" aria-labelledby={id}>
-        <button type="button" aria-label={`Fewer: ${label}`} onClick={() => onChange(Math.max(min, value - 1))} disabled={value <= min} className="h-14 w-14 border-[3px] border-ink bg-white font-display text-3xl disabled:opacity-30">
-          −
+        <button type="button" aria-label={`Fewer: ${label}`} onClick={() => onChange(Math.max(min, value - 1))} disabled={value <= min} className="flex h-14 w-14 items-center justify-center border-[3px] border-ink bg-white disabled:opacity-30">
+          <StepIcon plus={false} />
         </button>
         <output aria-live="polite" className="flex h-14 w-14 items-center justify-center border-y-[3px] border-ink bg-white font-display text-4xl">
           {value}
         </output>
-        <button type="button" aria-label={`More: ${label}`} onClick={() => onChange(Math.min(hi, value + 1))} disabled={value >= hi} className="h-14 w-14 border-[3px] border-ink bg-sun font-display text-3xl disabled:opacity-30">
-          +
+        <button type="button" aria-label={`More: ${label}`} onClick={() => onChange(Math.min(hi, value + 1))} disabled={value >= hi} className="flex h-14 w-14 items-center justify-center border-[3px] border-ink bg-sun disabled:opacity-30">
+          <StepIcon plus />
         </button>
       </div>
     </div>
   );
 }
 
-function Field(props: { id: string; label: string; value: string; onChange: (v: string) => void; type?: string; autoComplete?: string; placeholder?: string; inputMode?: "email" | "tel" | "text" }) {
+function Field(props: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  onBlur?: () => void;
+  error?: string | null;
+  type?: string;
+  autoComplete?: string;
+  placeholder?: string;
+  inputMode?: "email" | "tel" | "text";
+}) {
+  const errId = `${props.id}-error`;
   return (
     <div>
       <label htmlFor={props.id} className="mb-1 block text-sm font-extrabold uppercase tracking-wider">
@@ -500,13 +569,21 @@ function Field(props: { id: string; label: string; value: string; onChange: (v: 
         type={props.type ?? "text"}
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
+        onBlur={props.onBlur}
         autoComplete={props.autoComplete}
         placeholder={props.placeholder}
         inputMode={props.inputMode}
         required
+        aria-invalid={props.error ? true : undefined}
+        aria-describedby={props.error ? errId : undefined}
         maxLength={props.type === "email" ? 120 : 80}
-        className="w-full border-[3px] border-ink bg-white px-3 py-3 text-lg font-bold placeholder:font-normal placeholder:text-ink/40 focus:bg-sun/20 focus:outline-none"
+        className={`w-full border-[3px] bg-white px-3 py-3 text-lg font-bold placeholder:font-normal placeholder:text-ink/40 focus:bg-sun/20 ${props.error ? "border-chili" : "border-ink"}`}
       />
+      {props.error && (
+        <p id={errId} className="mt-1 text-sm font-bold text-chili" data-testid={errId}>
+          {props.error}
+        </p>
+      )}
     </div>
   );
 }
@@ -602,7 +679,7 @@ function Calendar(props: {
               ].join(" ")}
             >
               <span className={`font-display text-xl sm:text-2xl ${full && !outOfWindow ? "line-through" : ""}`}>{dayNum}</span>
-              {tag && <span className={`mt-0.5 text-[9px] font-extrabold uppercase sm:text-[10px] ${isSel ? "text-white" : full || tooFew ? "text-ink/70" : "text-coral"}`}>{tag}</span>}
+              {tag && <span className={`mt-0.5 text-[9px] font-extrabold uppercase sm:text-[10px] ${isSel ? "text-ink" : full || tooFew ? "text-ink/70" : "text-chili"}`}>{tag}</span>}
             </button>
           );
         })}

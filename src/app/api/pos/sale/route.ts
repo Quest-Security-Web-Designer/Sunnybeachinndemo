@@ -3,7 +3,7 @@ import { clientIp, deviceId, requireUser } from "@/lib/auth";
 import { assertSameOrigin, parseJson, route } from "@/lib/api";
 import { prisma } from "@/lib/db";
 import { POS_ROLES } from "@/lib/roles";
-import { recordSale } from "@/lib/sales";
+import { findSaleReceipt, recordSale, type SaleResult } from "@/lib/sales";
 import type { PosSaleResponse } from "@/components/pos/types";
 import { posAccount, posOutlet } from "../_lib";
 
@@ -21,6 +21,8 @@ const Body = z
     ref: z.string().trim().max(64).optional().nullable(),
     /** What the till showed. Only used to refuse the sale if prices changed underneath it; the charge is always priced from the DB. */
     expectedTotalJmd: z.number().int().min(0).optional(),
+    /** Idempotency key (crypto.randomUUID, one per charge sheet). A retry with the same id returns the original receipt. */
+    clientRequestId: z.uuid().optional(),
   })
   .refine((b) => b.method !== "credits" || !!b.code, { message: "Scan the guest's QR code or wristband." });
 
@@ -29,6 +31,13 @@ export const POST = route(async (req: Request) => {
   const staff = await requireUser(POS_ROLES);
   const body = await parseJson(req, Body);
   const outlet = await posOutlet(staff, { id: body.outletId });
+
+  // A retry of a sale that already went through (the till lost the response): same receipt, nothing new written.
+  // Checked before the menu/price checks, which may have changed since the original sale.
+  if (body.clientRequestId) {
+    const prior = await findSaleReceipt(staff, body.clientRequestId);
+    if (prior) return Response.json(receipt(prior));
+  }
 
   // Merge duplicate lines, then check the menu is still current (recordSale re-checks and re-prices on its own).
   const merged = new Map<string, number>();
@@ -56,21 +65,26 @@ export const POST = route(async (req: Request) => {
     providerRef: body.method === "credits" ? null : body.ref,
     deviceId: await deviceId(),
     ip: await clientIp(),
+    clientRequestId: body.clientRequestId ?? null,
   });
   if (!out.ok) {
     const res: PosSaleResponse = { ok: false, result: out.result, message: out.message, account: out.account ? posAccount(out.account) : undefined, totalJmd: out.totalJmd };
     return Response.json(res, { status: out.result === "rate_limited" ? 429 : 200 });
   }
-  const res: PosSaleResponse = {
+  return Response.json(receipt(out));
+});
+
+function receipt(out: Extract<SaleResult, { ok: true }>): PosSaleResponse {
+  return {
     ok: true,
     orderId: out.orderId,
     totalJmd: out.totalJmd,
     method: out.method,
     balanceAfter: out.balanceAfter,
     account: out.account ? posAccount(out.account) : undefined,
-    lines: items.map((i) => ({ name: priceOf.get(i.menuItemId)!.name, qty: i.qty, unitPriceJmd: priceOf.get(i.menuItemId)!.priceJmd })),
-    ref: body.method === "credits" ? null : body.ref?.trim() || null,
-    at: new Date().toISOString(),
+    lines: out.lines,
+    ref: out.ref,
+    at: out.at,
+    replayed: out.replayed || undefined,
   };
-  return Response.json(res);
-});
+}

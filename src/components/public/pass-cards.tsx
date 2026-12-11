@@ -4,6 +4,7 @@ import type { Settings } from "@/lib/settings";
 import { FAMILY_MAX_PEOPLE, PASS_NAMES, PASS_SLUGS, passIncludes } from "@/lib/passes";
 import { formatHhmm } from "@/lib/time";
 import { formatJmd } from "@/lib/money";
+import { creditValueLine } from "@/lib/pass-value";
 import { ArrowIcon } from "./icons";
 
 const STYLE: Record<PassType, { card: string; band: string; btn: string; tick: string }> = {
@@ -15,13 +16,15 @@ const STYLE: Record<PassType, { card: string; band: string; btn: string; tick: s
 /** Live pass prices and credits from settings. Prices are the server's; checkout re-quotes them. */
 export function PassCards({ settings }: { settings: Settings }) {
   const exp = formatHhmm(settings.creditExpiryTime);
-  const cards: { type: PassType; price: string; unit: string; credits: string; tag?: string }[] = [
+  const cards: { type: PassType; price: string; unit: string; credits: string; tag?: string; value?: string | null; note?: string }[] = [
     {
       type: "FAMILY",
       price: formatJmd(settings.familyPassPriceJmd),
       unit: `per pass · up to ${FAMILY_MAX_PEOPLE} people`,
       credits: `${settings.familyPassCredits.toLocaleString("en-JM")} credits on one shared QR`,
       tag: "Bring the crew",
+      value: creditValueLine(settings.familyPassPriceJmd, settings.familyPassCredits),
+      note: `Same price for 1 to ${FAMILY_MAX_PEOPLE} people`,
     },
     {
       type: "DAY",
@@ -29,6 +32,7 @@ export function PassCards({ settings }: { settings: Settings }) {
       unit: "1 person",
       credits: `${settings.dayPassCredits.toLocaleString("en-JM")} credits to spend`,
       tag: "The full day",
+      value: creditValueLine(settings.dayPassPriceJmd, settings.dayPassCredits),
     },
     {
       type: "BEACH",
@@ -56,6 +60,17 @@ export function PassCards({ settings }: { settings: Settings }) {
               <div className="flex flex-1 flex-col px-5 py-5">
                 <p className="font-display text-6xl leading-none">{c.price}</p>
                 <p className="mt-1 text-sm font-bold">{c.unit}</p>
+                {c.note && (
+                  <p className="mt-2 inline-block self-start border-2 border-ink bg-turquoise px-2 py-0.5 text-xs font-extrabold uppercase tracking-wider text-ink">{c.note}</p>
+                )}
+                {c.value && (
+                  <p className="mt-3 flex items-start gap-2 border-[3px] border-ink bg-sand px-3 py-2 text-sm font-extrabold" data-testid={`value-${c.type}`}>
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center border-2 border-ink bg-sun font-display text-base leading-none" aria-hidden="true">
+                      ↺
+                    </span>
+                    <span>{c.value}</span>
+                  </p>
+                )}
                 {c.type === "BEACH" && (
                   <p className="mt-3 border-[3px] border-ink bg-sand px-3 py-2 text-sm font-extrabold">
                     Beach Entry is ENTRY ONLY. It does not include credits. Not the same as the Single Day Pass.

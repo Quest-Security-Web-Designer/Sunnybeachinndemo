@@ -156,7 +156,7 @@ function Reprice({ outletId, rate, items, theme }: { outletId: string; rate: num
     <section className="poster-card mt-6 bg-white p-4 text-ink">
       <h3 className="font-display text-3xl">Reprice from USD</h3>
       <p className="text-sm font-semibold">
-        Sets JMD = USD × the current rate ({rate} JMD per US$1, an assumption until the owner confirms it), rounded to the nearest J$10. Only items with a USD price. Tick items below to limit it, or leave all unticked for every item.
+        Sets JMD = USD × the current rate ({rate} JMD per US$1 – confirm the rate in Settings), rounded to the nearest J$10. Only items with a USD price. Tick items below to limit it, or leave all unticked for every item.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         {withUsd.map((i) => (

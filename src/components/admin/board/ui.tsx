@@ -47,12 +47,12 @@ export function FatBar({ value, max, fill = "bg-coral", track = "bg-white", labe
 export function BarRow({ label, value, max, fill, right, sub }: { label: ReactNode; value: number; max: number; fill: string; right: ReactNode; sub?: ReactNode }) {
   const pct = max > 0 ? Math.max(value > 0 ? 1.5 : 0, Math.min(100, (value / max) * 100)) : 0;
   return (
-    <div className="grid grid-cols-[9.5rem_1fr_10.5rem] items-center gap-3">
-      <div className="text-sm font-extrabold uppercase leading-tight tracking-wide">{label}</div>
-      <div className="h-7 border-[3px] border-ink bg-sand">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[9.5rem_minmax(0,1fr)_10.5rem] sm:gap-3">
+      <div className="min-w-0 text-sm font-extrabold uppercase leading-tight tracking-wide">{label}</div>
+      <div className="order-last col-span-2 h-7 min-w-0 border-[3px] border-ink bg-sand sm:order-none sm:col-span-1">
         <div className={`h-full ${fill}`} style={{ width: `${pct}%` }} />
       </div>
-      <div className="text-right">
+      <div className="min-w-0 text-right">
         <div className="font-display text-2xl leading-none">{right}</div>
         {sub && <div className="text-[11px] font-bold uppercase tracking-wider text-ink/60">{sub}</div>}
       </div>

@@ -1,8 +1,19 @@
 /** All money is integer JMD. 1 credit = 1 JMD. */
 const jmd = new Intl.NumberFormat("en-JM", { maximumFractionDigits: 0 });
 
+/** "J$1,000"; negatives put a true minus before the symbol: "−J$1,000" (never "J$-1,000"). */
 export function formatJmd(n: number): string {
-  return `J$${jmd.format(n)}`;
+  return n < 0 ? `−J$${jmd.format(-n)}` : `J$${jmd.format(n)}`;
+}
+
+/** Signed amount for adjustments: "+J$500", "−J$1,000", "J$0". */
+export function formatJmdSigned(n: number): string {
+  return n > 0 ? `+${formatJmd(n)}` : formatJmd(n);
+}
+
+/** "1 order", "3 orders"; pass the plural for irregular words. */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString("en-JM")} ${count === 1 ? one : many}`;
 }
 
 export function formatCredits(n: number): string {

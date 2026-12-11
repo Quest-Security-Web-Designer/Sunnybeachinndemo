@@ -4,7 +4,7 @@ import { requirePageUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { ADMIN_ROLES } from "@/lib/roles";
 import { dbToDate, formatJmDate, formatJmDateTime } from "@/lib/time";
-import { FField, FilterBar, PageHead, Pager, Stat, StatusPill, Table, inputCls, sp } from "@/components/admin/manage/ui";
+import { EmptyState, FField, FilterBar, PageHead, Pager, Stat, StatusPill, Table, inputCls, sp } from "@/components/admin/manage/ui";
 import { GenerateWristbands } from "@/components/admin/manage/WristbandTools";
 import { DeactivateBandButton } from "@/components/admin/manage/AccountActions";
 
@@ -76,13 +76,16 @@ export default async function WristbandsPage({ searchParams }: { searchParams: P
         </FField>
       </FilterBar>
 
-      <Table head={["Code", "State", "Label", "Guest", "Visit", "Linked", ""]} empty={rows.length === 0}>
+      <Table
+        head={["Code", "State", "Label", "Guest", "Visit", "Linked", ""]}
+        empty={rows.length === 0 ? <EmptyState noun="wristbands" q={q} filters={state ? [state] : []} clearHref="/admin/wristbands" /> : null}
+      >
         {rows.map((w) => {
           const st = !w.active ? "deactivated" : w.accountId ? "linked" : "free";
           return (
             <tr key={w.id}>
-              <td className="font-mono text-xs">
-                {w.code.slice(0, 13)}…
+              <td className="whitespace-nowrap" title={w.code}>
+                <span className="font-mono text-base font-extrabold tracking-wider">{w.code.slice(5, 13)}</span>
               </td>
               <td>
                 <StatusPill status={st} />
@@ -100,7 +103,7 @@ export default async function WristbandsPage({ searchParams }: { searchParams: P
               </td>
               <td className="whitespace-nowrap">{w.account ? formatJmDate(dbToDate(w.account.visitDate), { day: "numeric", month: "short" }) : "—"}</td>
               <td className="whitespace-nowrap text-xs">{w.linkedAt ? formatJmDateTime(w.linkedAt) : w.deactivatedAt ? `off ${formatJmDateTime(w.deactivatedAt)}` : "—"}</td>
-              <td>{w.active && <DeactivateBandButton wristbandId={w.id} label="this wristband" />}</td>
+              <td>{w.active && <DeactivateBandButton wristbandId={w.id} label="this wristband" quiet />}</td>
             </tr>
           );
         })}

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { FilterDisclosure } from "./FilterDisclosure";
 
 /** Server-safe presentational helpers for the admin management screens (tablet/desktop). */
 
@@ -33,8 +34,10 @@ export function Panel({ title, children, className = "", tone = "white", actions
 const STATUS_STYLES: Record<string, string> = {
   confirmed: "bg-turquoise text-ink",
   pending_payment: "bg-sun text-ink",
+  expired_unpaid: "bg-sand text-ink/70",
   payment_failed: "bg-coral text-white",
   cancelled: "bg-ink text-white",
+  booking_cancelled: "bg-ink/15 text-ink/70 border-ink/50",
   pending: "bg-sun text-ink",
   checked_in: "bg-turquoise text-ink",
   expired: "bg-ink text-white",
@@ -52,10 +55,12 @@ const STATUS_STYLES: Record<string, string> = {
   online: "bg-white text-ink",
   sent: "bg-turquoise text-ink",
   logged: "bg-sun text-ink",
+  refund_due: "bg-chili text-white",
 };
 
 export const STATUS_LABELS: Record<string, string> = {
   pending_payment: "Awaiting payment",
+  expired_unpaid: "Expired (unpaid)",
   payment_failed: "Payment failed",
   checked_in: "Checked in",
   paid_offline: "Paid offline",
@@ -92,10 +97,13 @@ export function DL({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-/** A simple GET filter bar: plain HTML form, works without JS. */
-export function FilterBar({ children, action }: { children: ReactNode; action: string }) {
-  return (
-    <form action={action} method="get" className="poster-card mb-5 flex flex-wrap items-end gap-3 bg-sun p-3">
+/**
+ * A simple GET filter bar: plain HTML form. Pass `active` (number of filters in use) to fold it
+ * behind a "Filters (n)" button on phones; without it the bar is always shown.
+ */
+export function FilterBar({ children, action, active }: { children: ReactNode; action: string; active?: number }) {
+  const form = (
+    <form action={action} method="get" className={`poster-card flex flex-wrap items-end gap-3 bg-sun p-3 ${active === undefined ? "mb-5" : ""}`}>
       {children}
       <button className="poster-btn bg-ink text-sun">Filter</button>
       <Link href={action} className="px-2 py-3 text-sm font-extrabold uppercase underline">
@@ -103,6 +111,38 @@ export function FilterBar({ children, action }: { children: ReactNode; action: s
       </Link>
     </form>
   );
+  return active === undefined ? form : <FilterDisclosure count={active}>{form}</FilterDisclosure>;
+}
+
+/** Empty result that says what was searched for and offers a way out. */
+export function EmptyState({ noun, q, filters = [], clearHref }: { noun: string; q?: string; filters?: string[]; clearHref?: string }) {
+  const filtered = !!q || filters.length > 0;
+  return (
+    <div className="p-6 text-center" data-testid="empty-state">
+      <p className="font-display text-2xl text-ink/70">
+        {q ? `No ${noun} match "${q}"` : filtered ? `No ${noun} match these filters` : `No ${noun} yet`}
+      </p>
+      {filters.length > 0 && <p className="mt-1 text-sm font-bold text-ink/60">{filters.join(" · ")}</p>}
+      {filtered && clearHref && (
+        <Link href={clearHref} className="poster-btn mt-3 inline-flex bg-sun text-ink">
+          Clear filters
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/** Phone-size card list used in place of a wide table below md. */
+export function CardList({ children, empty }: { children: ReactNode; empty?: ReactNode }) {
+  return (
+    <div className="md:hidden">
+      {empty ? <div className="poster-card bg-white">{empty}</div> : <ul className="grid gap-3">{children}</ul>}
+    </div>
+  );
+}
+
+export function CardItem({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <li className={`poster-card bg-white p-3 text-sm ${className}`}>{children}</li>;
 }
 
 export const inputCls = "w-full border-[3px] border-ink bg-white px-3 py-2 text-base font-semibold text-ink focus:outline-none focus:ring-4 focus:ring-coral/50";
@@ -117,9 +157,9 @@ export function FField({ label, children, className = "" }: { label: string; chi
   );
 }
 
-export function Table({ head, children, empty }: { head: ReactNode[]; children: ReactNode; empty?: boolean | string }) {
+export function Table({ head, children, empty, desktopOnly }: { head: ReactNode[]; children: ReactNode; empty?: ReactNode; desktopOnly?: boolean }) {
   return (
-    <div className="poster-card overflow-x-auto bg-white">
+    <div className={`poster-card overflow-x-auto bg-white ${desktopOnly ? "hidden md:block" : ""}`}>
       <table className="w-full min-w-[720px] border-collapse text-left text-sm">
         <thead className="bg-ink text-sand">
           <tr>
@@ -134,7 +174,13 @@ export function Table({ head, children, empty }: { head: ReactNode[]; children: 
           {children}
         </tbody>
       </table>
-      {empty && <p className="p-6 text-center font-display text-2xl text-ink/50">{typeof empty === "string" ? empty : "NOTHING HERE YET"}</p>}
+      {empty === true ? (
+        <p className="p-6 text-center font-display text-2xl text-ink/50">NOTHING HERE YET</p>
+      ) : typeof empty === "string" ? (
+        <p className="p-6 text-center font-display text-2xl text-ink/50">{empty}</p>
+      ) : empty ? (
+        empty
+      ) : null}
     </div>
   );
 }

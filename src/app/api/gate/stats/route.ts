@@ -13,15 +13,16 @@ export const GET = route(async () => {
   await requireUser(GATE_ROLES);
   const date = jmDateString();
   const [checked, booked, settings] = await Promise.all([
-    prisma.booking.aggregate({
-      where: { visitDate: dateToDb(date), status: "confirmed", account: { is: { status: "checked_in" } } },
-      _sum: { headcount: true },
+    // People actually through the gate (check-in can be partial).
+    prisma.account.aggregate({
+      where: { visitDate: dateToDb(date), status: "checked_in", booking: { status: "confirmed" } },
+      _sum: { admittedCount: true },
     }),
     peopleOn(date),
     getSettings(),
   ]);
   return Response.json(
-    { date, checkedIn: checked._sum.headcount ?? 0, booked, capacity: settings.dailyCapacity },
+    { date, checkedIn: checked._sum.admittedCount ?? 0, booked, capacity: settings.dailyCapacity },
     { headers: { "cache-control": "no-store, private" } },
   );
 });

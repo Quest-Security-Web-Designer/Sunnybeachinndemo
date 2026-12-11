@@ -1,4 +1,3 @@
-import { AgeNotice } from "@/components/brand";
 import { formatJmd, formatUsdCents } from "@/lib/money";
 import type { PublicMenuSection } from "./menu-data";
 
@@ -29,7 +28,11 @@ const T = {
   },
 } as const;
 
-/** Public menu: both JMD (credits) and the USD reference price. Alcohol is marked 18+. */
+/**
+ * Public menu: both JMD (credits) and the USD reference price. Alcohol items are marked 18+.
+ * The full "18+ · Drink responsibly" notice is shown once per page by the caller (hero + above
+ * the drinks block), not on every section header.
+ */
 export function MenuList({ sections, theme, emptyText }: { sections: PublicMenuSection[]; theme: Theme; emptyText?: string }) {
   const t = T[theme];
   if (sections.length === 0) {
@@ -43,7 +46,11 @@ export function MenuList({ sections, theme, emptyText }: { sections: PublicMenuS
             <h3 id={`cat-${slug(s.category)}`} className="font-display text-3xl">
               {s.category}
             </h3>
-            {s.hasAlcohol && <AgeNotice className={t.age} />}
+            {s.hasAlcohol && (
+              <span className={`border-2 border-current px-1.5 text-xs font-black leading-5 ${t.age}`} aria-label="18 and over only">
+                18+
+              </span>
+            )}
           </div>
           <ul className="divide-y-2 divide-dashed divide-current/10 px-4">
             {s.items.map((i) => (

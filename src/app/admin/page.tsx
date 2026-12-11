@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { requirePageUser } from "@/lib/auth";
 import { env } from "@/lib/env";
-import { formatJmd } from "@/lib/money";
+import { formatJmd, formatJmdSigned, plural } from "@/lib/money";
 import { PASS_NAMES } from "@/lib/passes";
 import { boardData, expiryStatus, OUTLET_METHODS, PASS_PROVIDERS, TOPUP_METHODS } from "@/lib/reports";
 import { REPORT_ROLES } from "@/lib/roles";
 import { addDays, formatHhmm, formatJmDate, formatJmDateTime, formatJmTime, isDateString, jmDateString } from "@/lib/time";
 import { BarRow, BigNum, Card, FatBar, Kicker, METHOD_STYLE, OUTLET_STYLE } from "@/components/admin/board/ui";
 import { ExpiryButton } from "@/components/admin/board/ExpiryButton";
+import { DoubleAdmitAlerts } from "@/components/admin/board/DoubleAdmitAlerts";
+import { openDoubleAdmitAlerts } from "@/lib/gate";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Board · Admin" };
@@ -25,6 +27,7 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
   const d = await boardData(user, date);
   const expiry = user.role === "super_admin" ? await expiryStatus() : null;
   const full = d.scope.full;
+  const alerts = full ? await openDoubleAdmitAlerts() : [];
   const people = d.people;
   const dayWord = isToday ? "Today" : formatJmDate(date, { weekday: "short", day: "numeric", month: "short" });
 
@@ -69,6 +72,11 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
         </div>
       </div>
 
+      <DoubleAdmitAlerts
+        canAck={user.role === "super_admin" || user.role === "admin"}
+        alerts={alerts.map((a) => ({ id: a.id, at: a.at.toISOString(), time: formatJmDateTime(a.at), ref: a.ref, name: a.name, headcount: a.headcount, extra: a.extra, tablets: a.tablets }))}
+      />
+
       {/* ---------- People vs cap / check-ins / headline money */}
       {full && people && (
         <div className="grid gap-6 lg:grid-cols-12">
@@ -83,14 +91,14 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
               <FatBar value={people.booked} max={people.capacity} fill="bg-sun" track="bg-white" height="h-10" label="People booked vs daily cap" />
             </div>
             <p className="mt-2 text-sm font-extrabold uppercase tracking-wider">
-              {pct(people.booked, people.capacity)}% full · {n(Math.max(0, people.capacity - people.booked))} spots left · {n(people.bookings)} bookings
+              {pct(people.booked, people.capacity)}% full · {plural(Math.max(0, people.capacity - people.booked), "spot")} left · {plural(people.bookings, "booking")}
             </p>
             <div className="mt-4 grid grid-cols-3 gap-2 text-ink">
               {(["FAMILY", "DAY", "BEACH"] as const).map((p) => (
                 <div key={p} className="border-[3px] border-ink bg-white px-3 py-2">
                   <p className="text-[11px] font-extrabold uppercase tracking-wider">{PASS_NAMES[p]}</p>
                   <p className="font-display text-3xl leading-none">{n(people.byPass[p]?.people ?? 0)}</p>
-                  <p className="text-[11px] font-bold uppercase text-ink/60">{n(people.byPass[p]?.bookings ?? 0)} bookings</p>
+                  <p className="text-[11px] font-bold uppercase text-ink/60">{plural(people.byPass[p]?.bookings ?? 0, "booking")}</p>
                 </div>
               ))}
             </div>
@@ -104,32 +112,38 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
               <FatBar value={people.checkedInPeople} max={Math.max(1, people.booked)} fill="bg-turquoise" track="bg-ink" label="Checked in vs booked" />
             </div>
             <p className="mt-2 text-sm font-bold uppercase tracking-wide">
-              {n(people.checkedInBookings)} of {n(people.bookings)} bookings · {n(Math.max(0, people.booked - people.checkedInPeople))} people still to arrive
+              {plural(people.checkedInBookings, "booking")} in ·{" "}
+              <Link href={`/admin/bookings?date=${date}&show=expected`} className="underline">
+                {n(people.toArriveBookings)} still to arrive
+              </Link>{" "}
+              ({plural(people.toArrivePeople, "person", "people")})
             </p>
-            <Link href={`/admin/bookings?date=${date}`} className="mt-3 inline-block text-sm font-extrabold uppercase underline">
+            <Link href={`/admin/bookings?date=${date}&show=confirmed`} className="mt-3 inline-flex min-h-11 items-center text-sm font-extrabold uppercase underline">
               Guest list →
             </Link>
           </section>
 
-          <section className="poster-card bg-ink p-5 text-sand lg:col-span-3">
-            <Kicker className="text-turquoise">Taken {dayWord.toLowerCase() === "today" ? "today" : "that day"}</Kicker>
-            <div className="mt-2 space-y-3">
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-sun">Pass sales (online + offline)</p>
-                <BigNum className="text-5xl text-white">{formatJmd(passTotal)}</BigNum>
-                <p className="text-xs font-bold uppercase text-sand/70">{n(passCount)} payments</p>
+          <section className="poster-card bg-ink p-5 text-sand lg:col-span-3" data-testid="taken-headline">
+            <Kicker className="text-turquoise">Taken {isToday ? "today" : "that day"}</Kicker>
+            <BigNum className="mt-2 text-6xl text-white [text-shadow:4px_4px_0_#e8503a] lg:text-4xl xl:text-5xl 2xl:text-6xl">
+              <span data-testid="taken-total">{formatJmd(d.taken.total)}</span>
+            </BigNum>
+            <Delta now={d.taken.total} before={d.takenLastWeek.total} beforeDate={d.takenLastWeek.date} />
+            <dl className="mt-4 space-y-1 border-t-[3px] border-sand/30 pt-3 text-sm font-bold uppercase">
+              <div className="flex justify-between gap-2">
+                <dt className="text-sun">Passes</dt>
+                <dd>
+                  {formatJmd(passTotal)} <span className="text-sand/60">· {n(passCount)}</span>
+                </dd>
               </div>
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-sun">Outlet sales</p>
-                <BigNum className="text-5xl text-white">{formatJmd(outletTotal)}</BigNum>
-                <p className="text-xs font-bold uppercase text-sand/70">{n(outletCount)} orders</p>
+              <div className="flex justify-between gap-2">
+                <dt className="text-sun">Outlets</dt>
+                <dd>
+                  {formatJmd(outletTotal)} <span className="text-sand/60">· {n(outletCount)}</span>
+                </dd>
               </div>
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-sun">Top-ups</p>
-                <BigNum className="text-5xl text-white">{formatJmd(d.topUps.total.total)}</BigNum>
-                <p className="text-xs font-bold uppercase text-sand/70">{n(d.topUps.total.count)} top-ups</p>
-              </div>
-            </div>
+            </dl>
+            <p className="mt-3 text-[11px] font-semibold normal-case text-sand/70">Pass sales + outlet sales. Top-ups are listed separately so credits aren&apos;t counted twice.</p>
           </section>
         </div>
       )}
@@ -141,15 +155,16 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
             <div>
               <Kicker className="text-ink/60">Outlet total</Kicker>
               <BigNum className="text-6xl">{formatJmd(outletTotal)}</BigNum>
+              {!full && <Delta now={d.taken.outlet} before={d.takenLastWeek.outlet} beforeDate={d.takenLastWeek.date} tone="light" />}
             </div>
-            <p className="font-display text-3xl text-teal">{n(outletCount)} orders</p>
+            <p className="font-display text-3xl text-teal">{plural(outletCount, "order")}</p>
           </div>
           <div className="space-y-4">
             {d.outlets.map((o) => {
               const st = OUTLET_STYLE[o.slug] ?? { bar: "bg-teal", chip: "bg-ink text-white", label: o.name };
               return (
                 <div key={o.id}>
-                  <BarRow label={<span className={`inline-block border-2 border-ink px-1.5 py-0.5 ${st.chip}`}>{o.name}</span>} value={o.total.total} max={outletMax} fill={st.bar} right={formatJmd(o.total.total)} sub={`${n(o.total.count)} orders`} />
+                  <BarRow label={<span className={`inline-block border-2 border-ink px-1.5 py-0.5 ${st.chip}`}>{o.name}</span>} value={o.total.total} max={outletMax} fill={st.bar} right={formatJmd(o.total.total)} sub={plural(o.total.count, "order")} />
                   <div className="mt-1.5 flex flex-wrap gap-1.5 pl-0 sm:pl-[10.25rem]">
                     {OUTLET_METHODS.map((m) => (
                       <span key={m} className="inline-flex items-center gap-1 border-2 border-ink bg-white px-1.5 py-0.5 text-[11px] font-extrabold uppercase">
@@ -230,52 +245,62 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
 
       {/* ---------- Top-ups / credits spent vs expired */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <Card kicker={`${dayWord}${full ? "" : " · at your outlet"}`} title="Top-ups" className="lg:col-span-5">
-          <div className="mb-4 flex items-end gap-6">
-            <div>
-              <Kicker className="text-ink/60">Total</Kicker>
-              <BigNum className="text-6xl">{formatJmd(d.topUps.total.total)}</BigNum>
+        {d.topUps.total.count === 0 ? (
+          <p className="poster-card flex flex-wrap items-center gap-x-3 gap-y-1 bg-white px-4 py-3 lg:col-span-12" data-testid="topups-empty">
+            <span className="font-display text-2xl">Top-ups</span>
+            <span className="text-sm font-extrabold uppercase tracking-wider text-ink/60">
+              {dayWord}
+              {full ? "" : " · at your outlet"} · {isToday ? "none yet" : "none"} · J$0
+            </span>
+          </p>
+        ) : (
+          <Card kicker={`${dayWord}${full ? "" : " · at your outlet"}`} title="Top-ups" className="lg:col-span-5">
+            <div className="mb-4 flex items-end gap-6">
+              <div>
+                <Kicker className="text-ink/60">Total</Kicker>
+                <BigNum className="text-6xl">{formatJmd(d.topUps.total.total)}</BigNum>
+              </div>
+              <div>
+                <Kicker className="text-ink/60">Count</Kicker>
+                <BigNum className="text-6xl text-coral">{n(d.topUps.total.count)}</BigNum>
+              </div>
             </div>
-            <div>
-              <Kicker className="text-ink/60">Count</Kicker>
-              <BigNum className="text-6xl text-coral">{n(d.topUps.total.count)}</BigNum>
+            <div className="space-y-3">
+              {TOPUP_METHODS.map((m) => (
+                <BarRow key={m} label={METHOD_STYLE[m].label} value={d.topUps.byMethod[m].total} max={topMax} fill={METHOD_STYLE[m].bar} right={formatJmd(d.topUps.byMethod[m].total)} sub={plural(d.topUps.byMethod[m].count, "top-up")} />
+              ))}
             </div>
-          </div>
-          <div className="space-y-3">
-            {TOPUP_METHODS.map((m) => (
-              <BarRow key={m} label={METHOD_STYLE[m].label} value={d.topUps.byMethod[m].total} max={topMax} fill={METHOD_STYLE[m].bar} right={formatJmd(d.topUps.byMethod[m].total)} sub={`${n(d.topUps.byMethod[m].count)} top-ups`} />
-            ))}
-          </div>
-        </Card>
+          </Card>
+        )}
 
-        <Card kicker={full ? "From the credit ledger" : "Credits spent at your outlet"} title={full ? "Credits spent vs expired" : "Credits spent"} className="lg:col-span-7">
-          <div className="grid gap-3 sm:grid-cols-2">
+        <Card kicker={full ? "From the credit ledger" : "Credits spent at your outlet"} title={full ? "Credits spent vs expired" : "Credits spent"} className={d.topUps.total.count === 0 ? "lg:col-span-12" : "lg:col-span-7"}>
+          {/* Side by side only when the card is wide enough for two J$ six-figure amounts per tile */}
+          <div className={`grid gap-3 md:grid-cols-2 ${d.topUps.total.count === 0 ? "" : "lg:grid-cols-1"}`}>
             {[
               { label: dayWord, f: d.creditsDay },
               { label: "Last 7 days", f: d.creditsWeek },
             ].map(({ label, f }) => (
-              <div key={label} className="border-[3px] border-ink">
+              <div key={label} className="min-w-0 border-[3px] border-ink">
                 <p className="bg-ink px-3 py-1 font-display text-lg text-sand">{label}</p>
                 <div className={`grid ${full ? "grid-cols-2" : "grid-cols-1"} divide-x-[3px] divide-ink`}>
-                  <div className="bg-sun px-3 py-2">
+                  <div className="min-w-0 bg-sun px-3 py-2">
                     <Kicker>Spent</Kicker>
-                    <BigNum className="text-4xl">
-                      <span data-testid={label === dayWord ? "credits-spent" : "credits-spent-week"}>{n(f.spent)}</span>
+                    <BigNum className="text-3xl break-words sm:text-4xl md:text-3xl lg:text-4xl">
+                      <span data-testid={label === dayWord ? "credits-spent" : "credits-spent-week"}>{formatJmd(f.spent)}</span>
                     </BigNum>
                   </div>
                   {full && (
-                    <div className="bg-ink px-3 py-2 text-white">
+                    <div className="min-w-0 bg-ink px-3 py-2 text-white">
                       <Kicker className="text-coral">Expired</Kicker>
-                      <BigNum className="text-4xl">
-                        <span data-testid={label === dayWord ? "credits-expired" : "credits-expired-week"}>{n(f.expired)}</span>
+                      <BigNum className="text-3xl break-words sm:text-4xl md:text-3xl lg:text-4xl">
+                        <span data-testid={label === dayWord ? "credits-expired" : "credits-expired-week"}>{formatJmd(f.expired)}</span>
                       </BigNum>
                     </div>
                   )}
                 </div>
                 {full && (
                   <p className="border-t-[3px] border-ink px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-ink/70">
-                    Loaded {n(f.purchased)} · topped up {n(f.toppedUp)} · adjusted {f.adjustments >= 0 ? "+" : ""}
-                    {n(f.adjustments)}
+                    Loaded {formatJmd(f.purchased)} · topped up {formatJmd(f.toppedUp)} · adjusted {formatJmdSigned(f.adjustments)}
                   </p>
                 )}
               </div>
@@ -285,7 +310,7 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
           <div className="mt-4">
             <div className="flex h-36 items-end gap-2 border-b-[3px] border-ink" aria-label="Credits spent and expired, last 7 days">
               {d.daily.map((x) => (
-                <div key={x.date} className="flex h-full flex-1 items-end justify-center gap-1" title={`${x.date}: spent ${n(x.spent)}, expired ${n(x.expired)}`}>
+                <div key={x.date} className="flex h-full flex-1 items-end justify-center gap-1" title={`${x.date}: spent ${formatJmd(x.spent)}, expired ${formatJmd(x.expired)}`}>
                   <div className="w-1/2 max-w-7 border-2 border-b-0 border-ink bg-sun" style={{ height: `${(x.spent / dailyMax) * 100}%` }} />
                   {full && <div className="w-1/2 max-w-7 border-2 border-b-0 border-ink bg-coral" style={{ height: `${(x.expired / dailyMax) * 100}%` }} />}
                 </div>
@@ -314,14 +339,17 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
         </Card>
       </div>
 
-      {/* ---------- Credit expiry (super_admin) */}
+      {/* ---------- Calendar */}
+      {full && d.calendar && <BookingCalendar days={d.calendar} today={today} selected={date} />}
+
+      {/* ---------- Credit expiry (super_admin) · ops, below the calendar */}
       {expiry && (
         <Card kicker="Super admin" title="Credit expiry" tone="bg-sand">
           <div className="grid gap-4 md:grid-cols-[1fr_1fr_minmax(16rem,22rem)]">
             <div>
               <Kicker className="text-ink/60">Credits expire daily at</Kicker>
               <BigNum className="text-6xl">{formatHhmm(expiry.expiryTime)}</BigNum>
-              <p className="text-sm font-bold">America/Jamaica · scheduled job (Vercel Cron) · change it in Settings</p>
+              <p className="text-sm font-bold">Jamaica time · runs automatically every day · change it in Settings</p>
               <p className="mt-3">
                 {expiry.state === "done" && <span className="inline-block -rotate-2 border-[3px] border-ink bg-turquoise px-3 py-1 font-display text-2xl">Today&apos;s expiry has run</span>}
                 {expiry.state === "scheduled" && <span className="inline-block -rotate-2 border-[3px] border-ink bg-sun px-3 py-1 font-display text-2xl">Not yet — runs at {formatHhmm(expiry.expiryTime)}</span>}
@@ -331,7 +359,7 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
             <div className="space-y-2 text-sm">
               <p>
                 <span className="font-extrabold uppercase">Today&apos;s unexpired credits: </span>
-                <span className="font-display text-2xl">{n(expiry.creditsOutstanding)}</span> on {n(expiry.accountsWithCredits)} account{expiry.accountsWithCredits === 1 ? "" : "s"}
+                <span className="font-display text-2xl">{formatJmd(expiry.creditsOutstanding)}</span> on {plural(expiry.accountsWithCredits, "account")}
               </p>
               <p>
                 <span className="font-extrabold uppercase">Accounts expired today: </span>
@@ -345,7 +373,7 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
                     {expiry.lastRun.details && (
                       <>
                         {" "}
-                        — {n(Number(expiry.lastRun.details.expiredCredits ?? 0))} credits on {n(Number(expiry.lastRun.details.expiredAccounts ?? 0))} accounts
+                        — {formatJmd(Number(expiry.lastRun.details.expiredCredits ?? 0))} in credits on {plural(Number(expiry.lastRun.details.expiredAccounts ?? 0), "account")}
                         {expiry.lastRun.details.forced ? " (forced, demo)" : ""}
                       </>
                     )}
@@ -370,9 +398,33 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
         </Card>
       )}
 
-      {/* ---------- Calendar */}
-      {full && d.calendar && <BookingCalendar days={d.calendar} today={today} selected={date} />}
     </div>
+  );
+}
+
+/** ▲/▼ against the same weekday last week. */
+function Delta({ now, before, beforeDate, tone = "dark" }: { now: number; before: number; beforeDate: string; tone?: "dark" | "light" }) {
+  const day = formatJmDate(beforeDate, { weekday: "short", day: "numeric", month: "short" });
+  const muted = tone === "dark" ? "text-sand/70" : "text-ink/60";
+  if (now === before) {
+    return (
+      <p className={`mt-2 text-sm font-extrabold uppercase tracking-wide ${muted}`} data-testid="taken-delta">
+        = same as {day} ({formatJmd(before)})
+      </p>
+    );
+  }
+  const up = now > before;
+  const p = before > 0 ? `${Math.round((Math.abs(now - before) / before) * 100)}%` : formatJmd(now - before);
+  const color = up ? (tone === "dark" ? "text-turquoise" : "text-teal") : tone === "dark" ? "text-coral" : "text-chili";
+  return (
+    <p className="mt-2 text-sm font-extrabold uppercase tracking-wide" data-testid="taken-delta">
+      <span className={color}>
+        <span aria-hidden>{up ? "▲" : "▼"}</span> {up ? "Up" : "Down"} {p}
+      </span>{" "}
+      <span className={muted}>
+        vs {day} ({formatJmd(before)})
+      </span>
+    </p>
   );
 }
 
@@ -392,11 +444,12 @@ function BookingCalendar({ days, today, selected }: { days: { date: string; book
         </div>
       }
     >
-      {fullCount > 0 && <p className="mb-3 font-display text-xl text-coral">{fullCount} upcoming day{fullCount === 1 ? "" : "s"} fully booked — greyed out on the booking site</p>}
-      <div className="grid grid-cols-7 gap-1.5">
+      {fullCount > 0 && <p className="mb-3 font-display text-xl text-coral">{plural(fullCount, "upcoming day")} fully booked — greyed out on the booking site</p>}
+      <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
         {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => (
-          <div key={w} className="bg-ink py-1 text-center font-display text-base text-sand">
-            {w}
+          <div key={w} className="bg-ink py-1 text-center font-display text-sm text-sand sm:text-base">
+            <span className="sm:hidden">{w.slice(0, 1)}</span>
+            <span className="hidden sm:inline">{w}</span>
           </div>
         ))}
         {days.map((x, i) => {
@@ -410,9 +463,12 @@ function BookingCalendar({ days, today, selected }: { days: { date: string; book
               key={x.date}
               href={`/admin/bookings?date=${x.date}`}
               aria-label={`${formatJmDate(x.date)}: ${x.booked} of ${x.capacity} booked${x.full ? ", fully booked" : ""}`}
-              className={`relative flex min-h-[5.25rem] flex-col justify-between border-[3px] p-1.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_#0a0a0a] ${cell} ${x.date === selected ? "border-coral outline-[3px] outline-offset-1 outline-ink" : "border-ink"}`}
+              className={`relative flex min-h-11 min-w-0 flex-col items-center justify-center overflow-hidden border-2 p-0.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_#0a0a0a] sm:min-h-[5.25rem] sm:items-stretch sm:justify-between sm:border-[3px] sm:p-1.5 ${cell} ${x.date === selected ? "border-coral outline-[3px] outline-offset-1 outline-ink" : "border-ink"}`}
             >
-              <div className="flex items-start justify-between gap-1">
+              {/* Phones: day number + colour fill only, with a dot for today. */}
+              <span className="font-display text-lg leading-none sm:hidden">{Number(x.date.slice(8))}</span>
+              {x.date === today && <span className="mt-0.5 block size-1.5 rounded-full bg-current sm:hidden" aria-hidden />}
+              <div className="hidden items-start justify-between gap-1 sm:flex">
                 <span className="font-display text-xl leading-none">
                   {showMonth && <span className="mr-1 text-xs">{formatJmDate(x.date, { month: "short" })}</span>}
                   {Number(x.date.slice(8))}
@@ -420,14 +476,14 @@ function BookingCalendar({ days, today, selected }: { days: { date: string; book
                 {x.date === today && <span className="border-2 border-current px-1 text-[9px] font-extrabold uppercase leading-tight">Today</span>}
               </div>
               {x.full ? (
-                <span className="font-display text-2xl leading-none text-coral">FULL</span>
+                <span className="hidden font-display text-2xl leading-none text-coral sm:block">FULL</span>
               ) : (
-                <span className="font-display text-2xl leading-none">
+                <span className="hidden whitespace-nowrap font-display text-xl leading-none lg:text-2xl sm:block">
                   {x.booked}
                   <span className="text-sm opacity-70"> / {x.capacity}</span>
                 </span>
               )}
-              <div className="h-1.5 w-full border border-current">
+              <div className="hidden h-1.5 w-full border border-current sm:block">
                 <div className="h-full bg-current" style={{ width: `${Math.min(100, p * 100)}%` }} />
               </div>
             </Link>

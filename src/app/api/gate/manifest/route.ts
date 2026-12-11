@@ -11,6 +11,6 @@ export const dynamic = "force-dynamic";
  */
 export const GET = route(async () => {
   await requireUser(GATE_ROLES);
-  const { body, signature, publicKey } = await buildGateManifest();
-  return Response.json({ body, signature, publicKey }, { headers: { "cache-control": "no-store, private" } });
+  const { body, signature, publicKey, issuedStamp } = await buildGateManifest();
+  return Response.json({ body, signature, publicKey, issuedStamp }, { headers: { "cache-control": "no-store, private" } });
 });
