@@ -2,6 +2,7 @@ import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { getBalance } from "../src/lib/ledger";
 import { adjustCredits, recordSale, refundOrder, topUp } from "../src/lib/sales";
+import { creditFlow, dailyCredits } from "../src/lib/reports";
 import { device, makeBooking, prisma, resetDb, seedFixture, setExpiryTime, type Fixture } from "./helpers";
 
 let fx: Fixture;
@@ -134,4 +135,19 @@ test("refund of a credits order adds an adjustment; the original charge is untou
   await assert.rejects(refundOrder({ staff: fx.admin, orderId: r.ok ? r.orderId : "", reason: "again" }), /Already refunded/);
   await assert.rejects(adjustCredits({ staff: fx.admin, accountId: account.id, amountJmd: -9001, reason: "too much" }), /below zero/);
   await assert.rejects(adjustCredits({ staff: fx.marhabaStaff, accountId: account.id, amountJmd: 10, reason: "nope" }), /Only admins/);
+});
+
+test("'credits spent' leaves out refunded credit orders, so it reconciles with outlet credit sales", async () => {
+  const { qr } = await makeBooking(fx, { passType: "FAMILY", checkIn: true });
+  const before = await creditFlow({ full: true, outletId: null }, fx.today);
+  const r = await sale(qr, [{ menuItemId: fx.hummus.id, qty: 1 }]);
+  assert.ok(r.ok);
+  const mid = await creditFlow({ full: true, outletId: null }, fx.today);
+  assert.equal(mid.spent - before.spent, 2080);
+  await refundOrder({ staff: fx.admin, orderId: r.ok ? r.orderId : "", reason: "wrong order" });
+  const after = await creditFlow({ full: true, outletId: null }, fx.today);
+  assert.equal(after.spent, before.spent, "refunded charge not counted as spent");
+  assert.equal(after.adjustments, before.adjustments, "refund adjustment not counted as an adjustment");
+  const day = (await dailyCredits({ full: true, outletId: null }, fx.today, fx.today))[0];
+  assert.equal(day.spent, after.spent);
 });

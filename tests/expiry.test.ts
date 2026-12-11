@@ -1,9 +1,11 @@
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { runCreditExpiry } from "../src/lib/expiry";
-import { getBalance } from "../src/lib/ledger";
+import { appendLedger, getBalance } from "../src/lib/ledger";
+import { resolveScan } from "../src/lib/scan";
+import { adjustCredits, recordSale, refundOrder, topUp } from "../src/lib/sales";
 import { addDays } from "../src/lib/time";
-import { makeBooking, prisma, resetDb, seedFixture, setExpiryTime, type Fixture } from "./helpers";
+import { device, makeBooking, prisma, resetDb, seedFixture, setExpiryTime, type Fixture } from "./helpers";
 
 let fx: Fixture;
 before(async () => {
@@ -61,4 +63,42 @@ test("past visit dates: leftover credits expire and the account is marked expire
   assert.ok(r.accountsMarkedExpired >= 1);
   assert.equal(await getBalance(account.id), 0);
   assert.equal((await prisma.account.findUniqueOrThrow({ where: { id: account.id } })).status, "expired");
+});
+
+test("after a (forced) expiry the account is credits-expired for the rest of the day: no top-ups, no credit sales", async () => {
+  const { account, qr } = await makeBooking(fx, { passType: "FAMILY", checkIn: true });
+  await runCreditExpiry({ force: true }); // demo "Run 5 PM expiry now" before 5 PM
+  assert.equal(await getBalance(account.id), 0);
+  const look = await resolveScan(qr, { action: "pos_lookup", staffId: fx.marhabaStaff.id, deviceId: device() });
+  assert.ok(look.ok && look.account.creditsExpired);
+  const t = await topUp({ staff: fx.marhabaStaff, outletId: fx.marhaba.id, scan: qr, amountJmd: 5000, method: "cash", deviceId: device() });
+  assert.equal(!t.ok && t.result, "credits_expired");
+  const s = await recordSale({ staff: fx.marhabaStaff, outletId: fx.marhaba.id, items: [{ menuItemId: fx.dragon.id, qty: 1 }], method: "credits", scan: qr, deviceId: device() });
+  assert.equal(!s.ok && s.result, "credits_expired");
+  assert.equal(await getBalance(account.id), 0);
+});
+
+test("refunds and adjustments after expiry don't leave an orphaned balance", async () => {
+  const { account, qr } = await makeBooking(fx, { passType: "FAMILY", checkIn: true });
+  const sale = await recordSale({ staff: fx.marhabaStaff, outletId: fx.marhaba.id, items: [{ menuItemId: fx.hummus.id, qty: 1 }], method: "credits", scan: qr, deviceId: device() });
+  assert.ok(sale.ok);
+  await setExpiryTime("00:00");
+  await runCreditExpiry();
+  assert.equal(await getBalance(account.id), 0);
+  await refundOrder({ staff: fx.admin, orderId: sale.ok ? sale.orderId : "", reason: "cold food" });
+  assert.equal(await getBalance(account.id), 0, "refunded credits are forfeited straight away");
+  await assert.rejects(adjustCredits({ staff: fx.admin, accountId: account.id, amountJmd: 10000, reason: "goodwill" }), /expired/);
+});
+
+test("credits that reach an already-expired account are picked up by the next run", async () => {
+  const { account } = await makeBooking(fx, { passType: "DAY", checkIn: true });
+  await setExpiryTime("00:00");
+  await runCreditExpiry();
+  // Simulate credits arriving after the expiry entry (e.g. written by an older code path).
+  await prisma.$transaction((tx) => appendLedger(tx, { accountId: account.id, type: "adjustment", amount: 500, note: "late" }));
+  const r = await runCreditExpiry();
+  assert.equal(r.expiredCredits >= 500, true);
+  assert.equal(await getBalance(account.id), 0);
+  assert.equal(await prisma.ledgerEntry.count({ where: { accountId: account.id, type: "expiry" } }), 2);
+  assert.deepEqual((await runCreditExpiry()).expiredCredits, 0, "still idempotent");
 });

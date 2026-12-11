@@ -1,9 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import { Anton, Archivo } from "next/font/google";
+// Fonts are bundled from npm (@fontsource) so builds never depend on reaching Google Fonts.
+import "@fontsource/anton/latin-400.css";
+import "@fontsource/archivo/latin-400.css";
+import "@fontsource/archivo/latin-500.css";
+import "@fontsource/archivo/latin-700.css";
+import "@fontsource/archivo/latin-800.css";
+import "@fontsource/archivo/latin-900.css";
 import "./globals.css";
-
-const anton = Anton({ weight: "400", subsets: ["latin"], variable: "--font-anton", display: "swap" });
-const archivo = Archivo({ subsets: ["latin"], variable: "--font-archivo", display: "swap", weight: ["400", "500", "700", "800", "900"] });
 
 export const metadata: Metadata = {
   title: { default: "Sunny Beach Inn · Sunny Days, Irie Nights At Sunny Beach", template: "%s · Sunny Beach Inn" },
@@ -14,7 +17,7 @@ export const viewport: Viewport = { themeColor: "#FFC72C", width: "device-width"
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en-JM" className={`${anton.variable} ${archivo.variable}`}>
+    <html lang="en-JM">
       <body className="min-h-dvh">{children}</body>
     </html>
   );

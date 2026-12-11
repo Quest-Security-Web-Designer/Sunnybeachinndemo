@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { applyPaymentResult, BookingInputError, startCheckout, type CheckoutInput } from "../src/lib/bookings";
+import { applyPaymentResult, BookingInputError, cancelBooking, createManualBooking, startCheckout, type CheckoutInput } from "../src/lib/bookings";
 import { getBalance } from "../src/lib/ledger";
 import { getProvider } from "../src/lib/payments/registry";
 import { lynkSim, lynkSimAct } from "../src/lib/payments/lynk-sim";
@@ -150,4 +150,93 @@ test("payment that lands after the hold lapsed and the date sold out is auto-ref
   assert.deepEqual([s.status, s.paymentStatus, s.account], ["cancelled", "refunded", null]);
   assert.equal(await wipaySim.getStatus(simRefOf(late.redirectUrl)), "refunded");
   await prisma.settings.update({ where: { id: 1 }, data: { dailyCapacity: 200 } });
+});
+
+/** Pay a pending WiPay checkout with the approve card and deliver the signed callback. */
+async function payWipay(redirectUrl: string) {
+  const sub = await wipaySimSubmit(simRefOf(redirectUrl), card(WIPAY_TEST_CARDS.approve));
+  const res = await wipaySim.handleWebhook(new Request(sub.ok ? sub.callbackUrl : ""));
+  return applyPaymentResult(res!.paymentId, "succeeded");
+}
+
+test("an admin-cancelled pending booking is NOT resurrected when the payment completes: it is refunded", async () => {
+  const c = await startCheckout(tourist("wipay", { email: "cancelled@example.com", visitDate: addDays(fx.today, 3) }));
+  const b = await prisma.booking.findUniqueOrThrow({ where: { ref: c.bookingRef } });
+  await cancelBooking({ staff: fx.admin, bookingId: b.id, reason: "fraud suspected" });
+  const out = await payWipay(c.redirectUrl);
+  assert.equal(out?.bookingStatus, "cancelled");
+  const s = await stateOf(c.bookingRef);
+  assert.deepEqual([s.status, s.paymentStatus, s.account, s.purchases, s.emails], ["cancelled", "refunded", null, 0, 0]);
+  assert.match((await prisma.booking.findUniqueOrThrow({ where: { id: b.id } })).notes ?? "", /Cancelled: fraud suspected/);
+  assert.equal(await wipaySim.getStatus(simRefOf(c.redirectUrl)), "refunded");
+});
+
+test("a payment completed after the visit date is refunded, not confirmed", async () => {
+  const c = await startCheckout(tourist("wipay", { email: "late@example.com", visitDate: fx.today, passType: "BEACH", headcount: undefined, adults: 2 }));
+  const yesterday = new Date(addDays(fx.today, -1) + "T00:00:00Z");
+  await prisma.booking.update({ where: { ref: c.bookingRef }, data: { visitDate: yesterday } });
+  const out = await payWipay(c.redirectUrl);
+  assert.equal(out?.bookingStatus, "cancelled");
+  const s = await stateOf(c.bookingRef);
+  assert.deepEqual([s.status, s.paymentStatus, s.account], ["cancelled", "refunded", null]);
+});
+
+test("if the provider refuses the late refund, the payment is NOT marked refunded but flagged for a manual refund", async () => {
+  const c = await startCheckout(tourist("wipay", { email: "refundfail@example.com", visitDate: addDays(fx.today, 4) }));
+  const b = await prisma.booking.findUniqueOrThrow({ where: { ref: c.bookingRef } });
+  await cancelBooking({ staff: fx.admin, bookingId: b.id, reason: "customer asked" });
+  const realRefund = wipaySim.refund;
+  (wipaySim as { refund: typeof realRefund }).refund = async () => ({ ok: false, message: "provider down" });
+  try {
+    await payWipay(c.redirectUrl);
+  } finally {
+    (wipaySim as { refund: typeof realRefund }).refund = realRefund;
+  }
+  const p = await prisma.payment.findFirstOrThrow({ where: { bookingId: b.id } });
+  assert.equal(p.status, "succeeded");
+  assert.deepEqual((p.meta as { needsManualRefund?: boolean }).needsManualRefund, true);
+  assert.equal((await stateOf(c.bookingRef)).status, "cancelled");
+  assert.equal(await prisma.activityLog.count({ where: { bookingId: b.id, action: "refund_failed" } }), 1);
+  // A repeated callback is a no-op (no double handling).
+  await applyPaymentResult(p.id, "succeeded");
+  assert.equal(await prisma.activityLog.count({ where: { bookingId: b.id, action: "refund_failed" } }), 1);
+});
+
+test("unpaid holds: one contact can't hold more than one booking's worth of people on a date", async () => {
+  const date = addDays(fx.today, 9);
+  await startCheckout(tourist("lynk", { email: "hoarder@example.com", visitDate: date, passType: "BEACH", headcount: undefined, adults: 20 }));
+  await assert.rejects(
+    startCheckout(tourist("lynk", { email: "hoarder@example.com", visitDate: date, passType: "BEACH", headcount: undefined, adults: 1 })),
+    /awaiting payment/,
+  );
+  // Same phone, different email: still the same contact.
+  await assert.rejects(
+    startCheckout(tourist("lynk", { email: "hoarder2@example.com", visitDate: date, passType: "BEACH", headcount: undefined, adults: 1 })),
+    /awaiting payment/,
+  );
+});
+
+test("credit passes can't be bought for today after the credit expiry time (Beach Entry still can)", async () => {
+  await prisma.settings.update({ where: { id: 1 }, data: { creditExpiryTime: "00:00" } });
+  try {
+    await assert.rejects(startCheckout(tourist("wipay", { email: "evening@example.com", visitDate: fx.today, passType: "DAY", headcount: 1 })), /expired/);
+    await assert.rejects(
+      createManualBooking({ staff: fx.admin, passType: "FAMILY", visitDate: fx.today, headcount: 2, name: "Eve Ning", email: "", phone: "", source: "comp" }),
+      /expired/,
+    );
+    const ok = await startCheckout(tourist("wipay", { email: "evening2@example.com", phone: "876 555 0199", visitDate: fx.today, passType: "BEACH", headcount: undefined, adults: 1 }));
+    assert.ok(ok.bookingRef);
+  } finally {
+    await prisma.settings.update({ where: { id: 1 }, data: { creditExpiryTime: "23:59" } });
+  }
+});
+
+test("manual (guest-list) Beach Entry bookings may exceed the online 20-person limit", async () => {
+  await assert.rejects(startCheckout(tourist("wipay", { email: "big@example.com", phone: "876 555 0300", passType: "BEACH", headcount: undefined, adults: 25 })), /at most 20/);
+  const b = await createManualBooking({ staff: fx.admin, passType: "BEACH", visitDate: addDays(fx.today, 10), adults: 25, children: 5, name: "Big Group", email: "", phone: "", source: "comp" });
+  assert.equal(b.headcount, 30);
+  await assert.rejects(
+    createManualBooking({ staff: fx.admin, passType: "BEACH", visitDate: addDays(fx.today, 10), adults: 51, name: "Too Big", email: "", phone: "", source: "comp" }),
+    /At most 50/,
+  );
 });

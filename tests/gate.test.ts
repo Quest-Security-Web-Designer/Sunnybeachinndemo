@@ -137,3 +137,10 @@ test("offline gate manifest: Ed25519-signed, holds only hashes (no raw tokens)",
   const m2 = await buildGateManifest();
   assert.ok(!m2.manifest.entries.some((e) => e.accountId === tomorrowBooking.account.id), "only today's bookings");
 });
+
+test("a cancelled FUTURE booking reads as cancelled, not 'not valid until <date>'", async () => {
+  const { booking, qr } = await makeBooking(fx, { passType: "DAY", date: tomorrow() });
+  await prisma.booking.update({ where: { id: booking.id }, data: { status: "cancelled" } });
+  const pub = await resolveScan(qr, { action: "public_view", ip: "203.0.113.9" });
+  assert.equal(!pub.ok && pub.result, "cancelled");
+});

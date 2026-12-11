@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+:root {
+  --font-anton: "Anton";
+  --font-archivo: "Archivo";
+}
+
 /* ------------------------------------------------------------------
    Sunny Beach Inn — street-poster design tokens
    One palette per venue. Use: bg-sun, text-coral, bg-chili, text-magenta …
