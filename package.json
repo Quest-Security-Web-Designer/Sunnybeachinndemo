@@ -13,7 +13,8 @@
     "db:seed": "tsx --conditions=react-server prisma/seed.ts",
     "test": "node tests/run.mjs",
     "postinstall": "prisma generate",
-    "test:e2e": "node scripts/e2e-demo.mjs"
+    "test:e2e": "node scripts/e2e-demo.mjs",
+    "vercel-build": "prisma generate && prisma migrate deploy && node scripts/seed-if-empty.mjs && next build"
   },
   "prisma": {
     "seed": "tsx --conditions=react-server prisma/seed.ts"

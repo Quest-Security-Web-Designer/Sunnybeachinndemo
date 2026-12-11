@@ -234,16 +234,16 @@ Test-only variable: `TEST_DATABASE_URL` (see [Tests](#tests)). Playwright run: `
 1. **Push the repo to GitHub** and click **Import Project** in Vercel (framework: Next.js).
 2. **Database**: add **Vercel Postgres (Neon)** from the Vercel Storage tab, or create a Neon project. Set `DATABASE_URL` to the pooled connection string and `DATABASE_URL_UNPOOLED` to the direct one. The Vercel/Neon integration usually creates both; if the names differ, add these two names yourself.
 3. **Environment variables** (Production, and Preview if you use it): `NEXT_PUBLIC_APP_URL` (your production URL), `QR_SIGNING_SECRET`, `AUTH_SECRET`, `CRON_SECRET`, `PAYMENT_SIM_SECRET`, `DEMO_MODE`, plus `RESEND_API_KEY` and `EMAIL_FROM` if sending real email.
-4. **Build command**: run the migrations before every build so the schema stays current:
+4. **Build command**: nothing to set. Vercel automatically runs the `vercel-build` script in `package.json`:
    ```
-   npx prisma migrate deploy && npm run build
+   prisma generate && prisma migrate deploy && node scripts/seed-if-empty.mjs && next build
    ```
-   (`npm run build` = `prisma generate && next build`. Migrations use `DATABASE_URL_UNPOOLED`.) Install command: the default `npm install`.
-5. **Seed once**, from your machine against the production database (the seed **wipes everything first**, so never run it again on live data):
+   Migrations run on every deploy (they use `DATABASE_URL_UNPOOLED`). Install command: the default `npm install`.
+5. **Demo data is seeded automatically on the first deploy** (`scripts/seed-if-empty.mjs` seeds only when the database has no Settings row, so later deploys never wipe data). Dates are relative to the day of that first deploy. To reseed deliberately (this **wipes everything**), run from your machine:
    ```bash
    DATABASE_URL="<direct url>" DATABASE_URL_UNPOOLED="<direct url>" npm run db:seed
    ```
-   Then sign in as `dibbs@demo` and **change every demo password** in Admin > Staff (or deactivate the demo staff and create real ones).
+   Before real guests use it, sign in as `dibbs@demo` and **change every demo password** in Admin > Staff (or deactivate the demo staff and create real ones).
 6. **Resend**: add and verify the sending domain (e.g. `thesunnybeachinn.com`) in Resend by adding its DNS records (SPF/DKIM), then set `EMAIL_FROM` to an address on that domain. Until the domain is verified, Resend only delivers from `onboarding@resend.dev` to your own account address, so leave `RESEND_API_KEY` unset and use the outbox.
 
 ### Credit expiry cron
