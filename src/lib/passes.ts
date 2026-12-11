@@ -1,12 +1,12 @@
 export type PassKey = "entry" | "day" | "family";
 
 export const ITEMS: Record<string, string> = {
-  chair: "Beach chair",
+  chair: "Lounger",
   umbrella: "Umbrella",
   small_plate: "Small plate",
   drink: "Drink",
-  // Legacy only: chair add-on is discontinued; kept so guests who already paid can still collect it.
-  extra_chair: "Extra chair (already paid)",
+  // Legacy only: the extra-lounger add-on is discontinued; kept so guests who already paid can still collect it.
+  extra_chair: "Extra lounger (already paid)",
 };
 
 /** Prices are charged in USD, stored in cents. */
@@ -40,15 +40,15 @@ export const PASSES: Record<PassKey, { name: string; blurb: string; price: strin
   },
   day: {
     name: "Beach Day Pass",
-    blurb: "Per person: a chair, an umbrella, a small plate and a drink.",
+    blurb: "Per person: a lounger, an umbrella, a small plate and a drink.",
     price: `${price(DAY_PASS)} per person`,
-    includes: ["1 beach chair", "1 umbrella", "1 small plate", "1 drink"],
+    includes: ["1 lounger", "1 umbrella", "1 small plate", "1 drink"],
   },
   family: {
     name: "Beach Family",
-    blurb: "Entry for 3–4 people with 2 beach chairs.",
+    blurb: "Entry for 3–4 people with 2 loungers.",
     price: `${price(FAMILY_PASS)} for 3–4 people`,
-    includes: ["2 beach chairs"],
+    includes: ["2 loungers"],
   },
 };
 
@@ -74,12 +74,12 @@ export function quote(o: Order): { total: number; people: number; items: Record<
     items.umbrella = people;
     items.small_plate = people;
     items.drink = people;
-    lineItems.push({ name: "Beach Day Pass (chair, umbrella, small plate, drink)", unit: DAY_PASS, qty: people });
+    lineItems.push({ name: "Beach Day Pass (lounger, umbrella, small plate, drink)", unit: DAY_PASS, qty: people });
   } else if (o.pass === "family") {
     people = o.adults + o.children;
     if (people < 3 || people > 4 || o.adults < 1) return null;
     items.chair = 2;
-    lineItems.push({ name: `Beach Family (${people} people, 2 chairs)`, unit: FAMILY_PASS, qty: 1 });
+    lineItems.push({ name: `Beach Family (${people} people, 2 loungers)`, unit: FAMILY_PASS, qty: 1 });
   } else return null;
   if (people > 20) return null;
   const total = lineItems.reduce((s, l) => s + l.unit * l.qty, 0);

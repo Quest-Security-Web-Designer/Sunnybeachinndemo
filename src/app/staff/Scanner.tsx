@@ -79,7 +79,7 @@ export default function Scanner({ station = "staff" }: { station?: "staff" | "ki
 
               {canServe && view.ok && (
                 <div style={{ marginTop: "1rem" }}>
-                  <h3>{station === "kitchen" ? "Complimentary food & drink" : "Chairs & umbrellas"}</h3>
+                  <h3>{station === "kitchen" ? "Complimentary food & drink" : "Loungers & umbrellas"}</h3>
                   {(() => { const list = (view.items ?? []).filter((i) => station === "kitchen" ? KITCHEN_ITEMS.includes(i.item) : !KITCHEN_ITEMS.includes(i.item));
                     const left = list.reduce((a, i) => a + i.qty - i.used, 0);
                     return list.length ? (<>

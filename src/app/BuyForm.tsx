@@ -104,7 +104,7 @@ export default function BuyForm({ today }: { today: string }) {
           {pass === "family" && (
             <><label className="f" htmlFor="fp">How many in your group?</label>
               <select id="fp" value={adults} onChange={(e) => setAdults(Number(e.target.value))}><option value={3}>3 people</option><option value={4}>4 people</option></select>
-              <p className="muted" style={{ fontSize: ".85rem" }}>Family pass covers 3 or 4 people with 2 beach chairs.</p></>
+              <p className="muted" style={{ fontSize: ".85rem" }}>Family pass covers 3 or 4 people with 2 loungers.</p></>
           )}
 
           {noRoom && <p className="err" role="alert">{picked?.closed ? "Bookings for today have closed (entry ends at 4 PM). Please pick another day." : FULL_MSG}</p>}

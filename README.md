@@ -6,8 +6,8 @@ The whole flow in one small app: **buy → pay with Lynk → QR → gate → han
 |---|---|---|
 | Beach Entry (adult) | J$2,500 | nothing (entry only) |
 | Beach Entry (child) | J$1,500 | nothing (entry only) |
-| Beach Day Pass | J$7,500 per person | chair, umbrella, small plate, drink (each) |
-| Beach Family | J$9,000 for 3–4 people | 2 chairs |
+| Beach Day Pass | J$7,500 per person | lounger, umbrella, small plate, drink (each) |
+| Beach Family | J$9,000 for 3–4 people | 2 loungers |
 
 Anything else the guest wants is paid on the day. No credits.
 
@@ -15,7 +15,7 @@ Anything else the guest wants is paid on the day. No credits.
 1. `/` — choose a pass, people, date → **Pay with Lynk** (simulated: Approve / Decline).
 2. Approve → ticket page with the QR and what's on it.
 3. `/staff` (signed in as Security Guard 1, no password) → scan/paste the QR → **Check in** (can't admit more than the ticket covers, can't pass 200 on site, wrong day / unpaid refused) and **Record leaving** (security logs exits for capacity).
-4. Same screen → scan the same QR → **Give chair / umbrella / small plate / drink** — each can only be given as many times as was paid for; guest must be checked in.
+4. Same screen → scan the same QR → **Give lounger / umbrella / small plate / drink** — each can only be given as many times as was paid for; guest must be checked in.
 5. `/admin` (signed in as Mrs Dibbs, no password) → sales, people on the beach vs 200, arrivals, inclusions used/owed, every ticket and an activity log.
 
 Logins are switched off for the demo: Staff opens as Security Guard 1, Admin as Mrs Dibbs.
