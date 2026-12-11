@@ -67,3 +67,12 @@ footer{color:var(--muted);font-size:.8rem;text-align:center;padding:2rem 1rem}
 .wiz-steps{display:flex;gap:.4rem;justify-content:center;margin-bottom:1rem;flex-wrap:wrap}
 .wiz-steps span{padding:.3rem .8rem;border-radius:99px;background:#e6f1f2;font-size:.85rem;color:var(--muted)}
 .wiz-steps span.on{background:var(--sea);color:#fff}
+
+/* patron date picker: unavailable days greyed out, no counts */
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: .3rem; margin: .3rem 0 .8rem; }
+.cal-h { text-align: center; font-size: .75rem; color: #6b7280; }
+.cal-d { padding: .45rem 0; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; cursor: pointer; font: inherit; line-height: 1.1; }
+.cal-d small { display: block; font-size: .65rem; color: #6b7280; }
+.cal-d.on { background: var(--sea, #0e7c86); color: #fff; border-color: transparent; }
+.cal-d.on small { color: #e0f2f1; }
+.cal-d:disabled { background: #f3f4f6; color: #b0b5bd; cursor: not-allowed; text-decoration: line-through; }

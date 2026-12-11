@@ -7,7 +7,7 @@ import { PASSES, money, quote, price, usd, jmdTotal } from "@/lib/passes";
 
 export const dynamic = "force-dynamic";
 
-export default async function Pay({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ declined?: string; cancelled?: string; checked?: string }> }) {
+export default async function Pay({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ declined?: string; full?: string; closed?: string; cancelled?: string; checked?: string }> }) {
   const { id } = await params;
   const sp = await searchParams;
   if (!/^[A-Za-z0-9_-]{22}$/.test(id)) notFound();
@@ -41,7 +41,7 @@ export default async function Pay({ params, searchParams }: { params: Promise<{ 
     );
   }
 
-  const qq = quote({ pass: t.pass, adults: t.adults, children: t.children, extraChairs: t.extra_chairs });
+  const qq = quote({ pass: t.pass, adults: t.adults, children: t.children });
   return (
     <div className="sco">
       <header><b>Sunny Beach Inn</b><span className="pill pending">TEST MODE · simulated Stripe</span></header>
@@ -52,7 +52,9 @@ export default async function Pay({ params, searchParams }: { params: Promise<{ 
         ))}
         <div className="tot"><span>Total due</span><span style={{ textAlign: "right" }}>{money(t.total, t.currency, t.jmd_display)}</span></div>
         <p className="muted" style={{ fontSize: ".78rem", margin: ".3rem 0 1rem" }}>Charged in US dollars.</p>
-        {(sp.declined || t.status === "declined") && <div className="err">Payment not completed: card declined, or the beach filled up or closed for that day. You were not charged and no pass was issued.</div>}
+        {sp.full ? <div className="err" role="alert">Sorry, this date is fully booked. Please pick another day. You were not charged.</div>
+          : sp.closed ? <div className="err" role="alert">Bookings for that day have closed (entry ends at 4 PM). Please pick another day. You were not charged.</div>
+          : (sp.declined || t.status === "declined") && <div className="err" role="alert">Payment not completed. You were not charged and no pass was issued.</div>}
         {t.status === "pending" && (
           <form>
             <input type="hidden" name="id" value={id} />

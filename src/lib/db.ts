@@ -16,7 +16,6 @@ CREATE TABLE IF NOT EXISTS flow_ticket (
   adults int NOT NULL,
   children int NOT NULL,
   people int NOT NULL CHECK (people > 0),
-  extra_chairs int NOT NULL DEFAULT 0,
   visit_date date NOT NULL,
   name text NOT NULL,
   phone text NOT NULL,
@@ -63,9 +62,45 @@ CREATE TABLE IF NOT EXISTS flow_exit (
 );
 `;
 
+/**
+ * One-time migrations, applied in order and recorded in flow_migration.
+ * Never edit a migration that has shipped; add a new one.
+ */
+const MIGRATIONS: { id: string; sql: string }[] = [
+  {
+    // Mrs Dibbs: no chair rentals/add-ons. Drops the paid extra-chair column and its redeemable items.
+    // Chairs included in the Day Pass / Family pass ('chair' items) are part of the package and stay.
+    id: "2026-12-11-remove-extra-chairs",
+    sql: `DELETE FROM flow_item WHERE item = 'extra_chair';
+          ALTER TABLE flow_ticket DROP COLUMN IF EXISTS extra_chairs;`,
+  },
+];
+
+async function migrate() {
+  const c = await pool().connect();
+  try {
+    await c.query("BEGIN");
+    await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-migrate'))`);
+    await c.query(SCHEMA);
+    await c.query(`CREATE TABLE IF NOT EXISTS flow_migration (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
+    const done = new Set((await c.query(`SELECT id FROM flow_migration`)).rows.map((r) => r.id as string));
+    for (const m of MIGRATIONS) {
+      if (done.has(m.id)) continue;
+      await c.query(m.sql);
+      await c.query(`INSERT INTO flow_migration (id) VALUES ($1)`, [m.id]);
+    }
+    await c.query("COMMIT");
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
 async function ensureSchema() {
   if (!g.__schema) {
-    g.__schema = pool().query(SCHEMA).then(() => undefined).catch((e) => {
+    g.__schema = migrate().catch((e) => {
       g.__schema = undefined;
       throw e;
     });
@@ -101,7 +136,6 @@ export type Ticket = {
   adults: number;
   children: number;
   people: number;
-  extra_chairs: number;
   visit_date: string;
   name: string;
   phone: string;
@@ -122,4 +156,4 @@ export type Ticket = {
 };
 export type ItemRow = { ticket_id: string; item: string; qty: number; used: number };
 
-export const TICKET_COLS = `id, pass, adults, children, people, extra_chairs, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, currency, jmd_display, stripe_session, pay_url, inside, admitted_total, left_total, ref, created_at, paid_at`;
+export const TICKET_COLS = `id, pass, adults, children, people, to_char(visit_date,'YYYY-MM-DD') AS visit_date, name, phone, email, total, status, lynk_ref, currency, jmd_display, stripe_session, pay_url, inside, admitted_total, left_total, ref, created_at, paid_at`;

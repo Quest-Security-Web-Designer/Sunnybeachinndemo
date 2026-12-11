@@ -96,7 +96,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
                 <tr key={t.id}>
                   <td><Link href={`/ticket/${t.id}`} target="_blank">{t.ref}</Link></td>
                   <td>{t.name}<br /><small className="muted">{t.phone} · {t.email}</small></td>
-                  <td>{PASSES[t.pass].name}{t.extra_chairs ? ` +${t.extra_chairs} chair` : ""}</td>
+                  <td>{PASSES[t.pass].name}</td>
                   <td>{t.people}</td>
                   <td>{money(t.total, t.currency, t.jmd_display)}<br /><small className="muted">{t.lynk_ref ?? ""}</small></td>
                   <td><span className={`pill ${t.status}`}>{t.status}</span>{t.status === "pending" && t.stripe_session && <form action={checkPayment}><input type="hidden" name="id" value={t.id} /><input type="hidden" name="back" value="admin" /><button className="btn ghost" style={{ padding: ".2rem .6rem", fontSize: ".75rem", marginTop: ".3rem" }}>Check payment</button></form>}</td>

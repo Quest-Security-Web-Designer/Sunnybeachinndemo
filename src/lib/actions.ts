@@ -21,9 +21,11 @@ const int = (v: FormDataEntryValue | null) => {
 };
 const str = (v: FormDataEntryValue | null, max = 120) => String(v ?? "").trim().slice(0, max);
 
-export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: string }> {
+const FULLY_BOOKED = "Sorry, this date is fully booked. Please pick another day.";
+
+export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: string; full?: boolean }> {
   const pass = str(fd.get("pass")) as PassKey;
-  const order = { pass, adults: int(fd.get("adults")), children: int(fd.get("children")), extraChairs: int(fd.get("extraChairs")) };
+  const order = { pass, adults: int(fd.get("adults")), children: int(fd.get("children")) };
   const qq = quote(order);
   if (!qq) return { error: "That combination isn't allowed. Check the number of people for this pass." };
   const date = str(fd.get("date"), 10);
@@ -41,19 +43,20 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
     await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [date]);
     const cap = await getCapacity(c);
     const t = await taken(date, c);
-    if (t + qq.people > cap) return cap - t;
+    if (t + qq.people > cap) return true;
     await c.query(
-      `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, extra_chairs, visit_date, name, phone, email, total, currency, jmd_display)
-       VALUES ($1,$12,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'usd',$13)`,
-      [id, pass, order.adults, order.children, qq.people, order.extraChairs, date, name, phone, email, qq.total, ref, jmdSum(qq.lineItems)],
+      `INSERT INTO flow_ticket (id, ref, pass, adults, children, people, visit_date, name, phone, email, total, currency, jmd_display)
+       VALUES ($1,$11,$2,$3,$4,$5,$6,$7,$8,$9,$10,'usd',$12)`,
+      [id, pass, order.adults, order.children, qq.people, date, name, phone, email, qq.total, ref, jmdSum(qq.lineItems)],
     );
     for (const [item, qty] of Object.entries(qq.items)) {
       await c.query(`INSERT INTO flow_item (ticket_id, item, qty) VALUES ($1,$2,$3)`, [id, item, qty]);
     }
     await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'order',$2)`, [id, qq.lines.join("; ")]);
-    return null;
+    return false;
   });
-  if (full !== null) return { error: full <= 0 ? "Sorry — the beach is fully booked for that day. A spot opens up whenever someone leaves, so check back soon or pick another day." : `Only ${full} spot${full === 1 ? "" : "s"} left for that day.` };
+  // Patrons never see capacity numbers: same message whether the day is full or just can't fit this group.
+  if (full) return { error: FULLY_BOOKED, full: true };
   if (!stripeEnabled()) redirect(`/pay/${id}`);
 
   const h = await headers();
@@ -81,23 +84,26 @@ async function simResult(fd: FormData, approve: boolean) {
   const id = str(fd.get("id"), 40);
   if (stripeEnabled()) redirect(`/pay/${id}`); // real payments are on: the simulator must never issue tickets
   const ref = "pi_sim_" + randomBytes(6).toString("hex");
+  let why: "declined" | "full" | "closed" = "declined";
   await tx(async (c) => {
     const [t] = (await c.query(`SELECT status FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
     if (!t || t.status !== "pending") return; // idempotent: only a pending order can change
     if (approve) {
       const [tk] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d, people FROM flow_ticket WHERE id=$1`, [id])).rows;
       await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [tk.d]);
-      if ((await taken(tk.d, c, id)) + tk.people > (await getCapacity(c)) || (await closedForToday(tk.d, c))) { approve = false; }
+      if (await closedForToday(tk.d, c)) { approve = false; why = "closed"; }
+      else if ((await taken(tk.d, c, id)) + tk.people > (await getCapacity(c))) { approve = false; why = "full"; }
     }
     if (approve) {
       await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1`, [id, ref]);
       await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Stripe (simulated) ${ref}`]);
     } else {
       await c.query(`UPDATE flow_ticket SET status='declined' WHERE id=$1`, [id]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined','Card declined (simulated Stripe)')`, [id]);
+      const detail = why === "full" ? "Not charged: day filled up during checkout" : why === "closed" ? "Not charged: bookings for that day closed" : "Card declined (simulated Stripe)";
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined',$2)`, [id, detail]);
     }
   });
-  redirect(approve ? `/ticket/${id}` : `/pay/${id}?declined=1`);
+  redirect(approve ? `/ticket/${id}` : `/pay/${id}?${why === "declined" ? "declined" : why}=1`);
 }
 
 /* ---------- Scanning ---------- */

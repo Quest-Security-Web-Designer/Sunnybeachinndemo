@@ -8,7 +8,6 @@ The whole flow in one small app: **buy → pay with Lynk → QR → gate → han
 | Beach Entry (child) | J$1,500 | nothing (entry only) |
 | Beach Day Pass | J$7,500 per person | chair, umbrella, small plate, drink (each) |
 | Beach Family | J$9,000 for 3–4 people | 2 chairs |
-| Extra chair add-on | J$600 each | extra chair |
 
 Anything else the guest wants is paid on the day. No credits.
 

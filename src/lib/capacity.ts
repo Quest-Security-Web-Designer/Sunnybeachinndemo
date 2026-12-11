@@ -67,6 +67,35 @@ export async function onBeach(date: string, c: Runner = null): Promise<number> {
   return Math.max(0, r.n - (await quickExits(date, c)));
 }
 
+/**
+ * Patron-facing availability for the date picker: yes/no per day, never a number.
+ * A day is unavailable when it can't fit the group (or today's 4 PM cut-off has passed).
+ */
+export async function availability(from: string, days: number, people: number): Promise<{ date: string; available: boolean }[]> {
+  const cap = await getCapacity();
+  const rows = await q<{ d: string; n: number }>(
+    `WITH held AS (
+       SELECT visit_date, SUM(people - left_total)::int AS n FROM flow_ticket
+       WHERE visit_date >= $1::date AND visit_date < $1::date + $2::int
+         AND (status='paid' OR (status='pending' AND created_at > now() - interval '35 minutes'))
+       GROUP BY visit_date),
+     gone AS (
+       SELECT visit_date, SUM(n)::int AS n FROM flow_exit
+       WHERE visit_date >= $1::date AND visit_date < $1::date + $2::int GROUP BY visit_date)
+     SELECT to_char(h.visit_date,'YYYY-MM-DD') d, GREATEST(0, h.n - COALESCE(g.n,0))::int n
+     FROM held h LEFT JOIN gone g USING (visit_date)`, [from, days]);
+  const takenBy = new Map(rows.map((r) => [r.d, r.n]));
+  const todayClosed = await closedForToday(todayJM());
+  const out: { date: string; available: boolean }[] = [];
+  const start = new Date(from + "T12:00:00Z");
+  for (let i = 0; i < days; i++) {
+    const date = new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10);
+    const closed = date === todayJM() && todayClosed;
+    out.push({ date, available: !closed && (takenBy.get(date) ?? 0) + people <= cap });
+  }
+  return out;
+}
+
 export async function live(date: string) {
   const capacity = await getCapacity();
   const [r] = await q<{ left: number; arrived: number; booked: number }>(

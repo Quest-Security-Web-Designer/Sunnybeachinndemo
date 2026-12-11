@@ -3,37 +3,42 @@ import { useActionState, useEffect, useState } from "react";
 import { createOrder } from "@/lib/actions";
 import { PASSES, quote, usd, price, jmdTotal, DAY_PASS, type PassKey } from "@/lib/passes";
 
-type Live = { spotsLeft: number; closed: boolean; capacity: number };
+type Day = { date: string; available: boolean };
+const FULL_MSG = "Sorry, this date is fully booked. Please pick another day.";
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
 export default function BuyForm({ today }: { today: string }) {
-  const [state, action, pending] = useActionState(createOrder, {} as { error?: string });
+  const [state, action, pending] = useActionState(createOrder, {} as { error?: string; full?: boolean });
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [pass, setPass] = useState<PassKey>("day");
   const [adults, setAdults] = useState(1);
   const [children, setChildren] = useState(0);
-  const [extraChairs, setExtra] = useState(0);
   const [date, setDate] = useState(today);
-  const [live, setLive] = useState<Live | null>(null);
-  const q = quote({ pass, adults, children, extraChairs });
+  const [days, setDays] = useState<Day[] | null>(null);
+  const q = quote({ pass, adults, children });
+  const people = q?.people ?? 0;
 
+  // Which days can take this group. The server only says yes/no; patrons never see capacity numbers.
   useEffect(() => {
+    if (!people) return;
     let on = true;
-    const tick = () => fetch(`/api/live?date=${date}`, { cache: "no-store" }).then((r) => r.json()).then((j) => on && setLive(j)).catch(() => {});
+    const tick = () => fetch(`/api/availability?people=${people}`, { cache: "no-store" }).then((r) => r.json()).then((j) => on && setDays(j.days)).catch(() => {});
     tick();
-    const t = setInterval(tick, 5000);
+    const t = setInterval(tick, 15000);
     return () => { on = false; clearInterval(t); };
-  }, [date]);
-  useEffect(() => { if (state?.error) setStep(3); }, [state]);
+  }, [people]);
+  useEffect(() => {
+    if (state?.full) { setStep(2); fetch(`/api/availability?people=${people}`, { cache: "no-store" }).then((r) => r.json()).then((j) => setDays(j.days)).catch(() => {}); }
+    else if (state?.error) setStep(3);
+  }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (p: PassKey) => {
     setPass(p);
     if (p === "family") { setAdults(4); setChildren(0); } else { setAdults(1); setChildren(0); }
-    setExtra(0);
     setStep(2);
   };
-  const people = q?.people ?? 0;
-  const noRoom = !!live && (live.closed || live.spotsLeft < people);
+  const picked = days?.find((d) => d.date === date);
+  const noRoom = !!picked && !picked.available;
 
   return (
     <form action={action}>
@@ -45,7 +50,6 @@ export default function BuyForm({ today }: { today: string }) {
       <input type="hidden" name="pass" value={pass} />
       <input type="hidden" name="adults" value={adults} />
       <input type="hidden" name="children" value={children} />
-      <input type="hidden" name="extraChairs" value={extraChairs} />
       <input type="hidden" name="date" value={date} />
 
       {step === 1 && (
@@ -73,8 +77,8 @@ export default function BuyForm({ today }: { today: string }) {
         <div className="card" style={{ maxWidth: 560, margin: "0 auto" }}>
           <h2>{PASSES[pass].name}</h2>
           <div className="muted">{PASSES[pass].price}</div>
-          <label className="f" htmlFor="date">Which day?</label>
-          <input id="date" type="date" min={today} value={date} onChange={(e) => setDate(e.target.value || today)} />
+          <div className="f" id="date-label">Which day?</div>
+          <DatePicker days={days} value={date} onPick={setDate} />
 
           {pass === "entry" && (
             <div className="row">
@@ -93,14 +97,8 @@ export default function BuyForm({ today }: { today: string }) {
               <select id="fp" value={adults} onChange={(e) => setAdults(Number(e.target.value))}><option value={3}>3 people</option><option value={4}>4 people</option></select>
               <p className="muted" style={{ fontSize: ".85rem" }}>Family pass covers 3 or 4 people with 2 beach chairs.</p></>
           )}
-          <label className="f" htmlFor="xc">Extra chairs ({price(400)} each)</label>
-          <select id="xc" value={extraChairs} onChange={(e) => setExtra(Number(e.target.value))}>{range(0, 6).map((n) => <option key={n} value={n}>{n}</option>)}</select>
 
-          {live && (
-            <p style={{ fontWeight: 700, color: noRoom ? "var(--coral)" : "var(--green)" }}>
-              {live.closed ? "Bookings for today closed at 4 PM. Please pick another day." : live.spotsLeft === 0 ? "Fully booked for this day. Spots open up when guests leave. Check back soon." : `${live.spotsLeft} spots left for this day`}
-            </p>
-          )}
+          {(noRoom || state?.full) && <p className="err" role="alert">{FULL_MSG}</p>}
           {q && <div className="total">{usd(q.total)} <small className="muted" style={{ fontSize: "1rem" }}>({jmdTotal(q.lineItems)})</small></div>}
           <div className="big" style={{ marginTop: ".8rem" }}>
             <button type="button" className="btn ghost" onClick={() => setStep(1)}>Back</button>
@@ -126,7 +124,7 @@ export default function BuyForm({ today }: { today: string }) {
             <br />No outside food or drinks. Entry closes at 4 PM and the beach closes at 5 PM.
             <br />Passes are charged in US dollars, are valid only for the date booked, and are non-refundable.
           </div>
-          {state?.error && <div className="err" role="alert">{state.error}</div>}
+          {state?.error && !state.full && <div className="err" role="alert">{state.error}</div>}
           <div className="big">
             <button type="button" className="btn ghost" onClick={() => setStep(2)}>Back</button>
             <button className="btn sea" disabled={pending}>{pending ? "Opening secure payment…" : `Pay ${usd(q.total)} securely`}</button>
@@ -134,5 +132,32 @@ export default function BuyForm({ today }: { today: string }) {
         </div>
       )}
     </form>
+  );
+}
+
+const fmtDay = (d: string) => new Date(d + "T12:00:00Z");
+/** Next few weeks as buttons. Fully booked (or closed) days are greyed out and can't be picked. */
+function DatePicker({ days, value, onPick }: { days: Day[] | null; value: string; onPick: (d: string) => void }) {
+  if (!days) return <div className="muted">Loading dates…</div>;
+  const lead = fmtDay(days[0].date).getUTCDay();
+  return (
+    <div className="cal" role="group" aria-labelledby="date-label">
+      {["S", "M", "T", "W", "T", "F", "S"].map((w, i) => <div key={i} className="cal-h" aria-hidden>{w}</div>)}
+      {Array.from({ length: lead }, (_, i) => <div key={"x" + i} />)}
+      {days.map((d) => {
+        const dt = fmtDay(d.date);
+        const label = dt.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+        return (
+          <button key={d.date} type="button" disabled={!d.available}
+            className={"cal-d" + (d.date === value ? " on" : "")}
+            aria-pressed={d.date === value} aria-label={label + (d.available ? "" : ", fully booked")}
+            title={d.available ? label : "Fully booked"}
+            onClick={() => onPick(d.date)}>
+            {dt.getUTCDate() === 1 || d === days[0] ? <small>{dt.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })}</small> : null}
+            {dt.getUTCDate()}
+          </button>
+        );
+      })}
+    </div>
   );
 }

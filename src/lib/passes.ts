@@ -5,7 +5,6 @@ export const ITEMS: Record<string, string> = {
   umbrella: "Umbrella",
   small_plate: "Small plate",
   drink: "Drink",
-  extra_chair: "Extra chair",
 };
 
 /** Prices are charged in USD, stored in cents. */
@@ -14,10 +13,9 @@ export const ADULT_ENTRY = 1600;
 export const CHILD_ENTRY = 1000;
 export const DAY_PASS = 4800;
 export const FAMILY_PASS = 5800;
-export const EXTRA_CHAIR = 400;
 
 /** J$ shown next to each USD price (display only; the card is charged in USD). Original J$ prices, unchanged. */
-const JMD_FOR: Record<number, number> = { [ADULT_ENTRY]: 2500, [CHILD_ENTRY]: 1500, [DAY_PASS]: 7500, [FAMILY_PASS]: 9000, [EXTRA_CHAIR]: 600 };
+const JMD_FOR: Record<number, number> = { [ADULT_ENTRY]: 2500, [CHILD_ENTRY]: 1500, [DAY_PASS]: 7500, [FAMILY_PASS]: 9000 };
 const jmdOf = (cents: number) => JMD_FOR[cents] ?? Math.round((cents / 100) * 156.25 / 10) * 10;
 
 export const usd = (cents: number) => "US$" + (cents % 100 === 0 ? (cents / 100).toLocaleString("en-US") : (cents / 100).toFixed(2));
@@ -52,12 +50,12 @@ export const PASSES: Record<PassKey, { name: string; blurb: string; price: strin
   },
 };
 
-export type Order = { pass: PassKey; adults: number; children: number; extraChairs: number };
+export type Order = { pass: PassKey; adults: number; children: number };
 export type LineItem = { name: string; unit: number; qty: number };
 
 /** Server-side pricing. Returns null if the order breaks a rule. */
 export function quote(o: Order): { total: number; people: number; items: Record<string, number>; lines: string[]; lineItems: LineItem[] } | null {
-  const ints = [o.adults, o.children, o.extraChairs];
+  const ints = [o.adults, o.children];
   if (ints.some((n) => !Number.isInteger(n) || n < 0 || n > 50)) return null;
   const items: Record<string, number> = {};
   const lineItems: LineItem[] = [];
@@ -82,11 +80,6 @@ export function quote(o: Order): { total: number; people: number; items: Record<
     lineItems.push({ name: `Beach Family (${people} people, 2 chairs)`, unit: FAMILY_PASS, qty: 1 });
   } else return null;
   if (people > 20) return null;
-  if (o.extraChairs) {
-    if (o.extraChairs > 10) return null;
-    items.extra_chair = o.extraChairs;
-    lineItems.push({ name: "Extra chair", unit: EXTRA_CHAIR, qty: o.extraChairs });
-  }
   const total = lineItems.reduce((s, l) => s + l.unit * l.qty, 0);
   const lines = lineItems.map((l) => `${l.qty} × ${l.name} @ ${price(l.unit)}`);
   return { total, people, items, lines, lineItems };
