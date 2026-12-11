@@ -73,13 +73,13 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
   redirect(url);
 }
 
-export async function lynkApprove(fd: FormData) { return lynkResult(fd, true); }
-export async function lynkDecline(fd: FormData) { return lynkResult(fd, false); }
+export async function simApprove(fd: FormData) { return simResult(fd, true); }
+export async function simDecline(fd: FormData) { return simResult(fd, false); }
 
-async function lynkResult(fd: FormData, approve: boolean) {
+async function simResult(fd: FormData, approve: boolean) {
   const id = str(fd.get("id"), 40);
   if (stripeEnabled()) redirect(`/pay/${id}`); // real payments are on: the simulator must never issue tickets
-  const ref = "SIM-" + randomBytes(4).toString("hex").toUpperCase();
+  const ref = "pi_sim_" + randomBytes(6).toString("hex");
   await tx(async (c) => {
     const [t] = (await c.query(`SELECT status FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
     if (!t || t.status !== "pending") return; // idempotent: only a pending order can change
@@ -90,10 +90,10 @@ async function lynkResult(fd: FormData, approve: boolean) {
     }
     if (approve) {
       await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1`, [id, ref]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Simulated ${ref}`]);
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'paid',$2)`, [id, `Stripe (simulated) ${ref}`]);
     } else {
       await c.query(`UPDATE flow_ticket SET status='declined' WHERE id=$1`, [id]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined','Simulated payment declined')`, [id]);
+      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'declined','Card declined (simulated Stripe)')`, [id]);
     }
   });
   redirect(approve ? `/ticket/${id}` : `/pay/${id}?declined=1`);

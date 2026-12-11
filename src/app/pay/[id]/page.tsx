@@ -1,9 +1,9 @@
 import { notFound, redirect } from "next/navigation";
 import { q, TICKET_COLS, type Ticket } from "@/lib/db";
-import { lynkApprove, lynkDecline, checkPayment } from "@/lib/actions";
+import { simApprove, simDecline, checkPayment } from "@/lib/actions";
 import { confirmPayment } from "@/lib/payments";
 import { stripeEnabled } from "@/lib/stripe";
-import { PASSES, money } from "@/lib/passes";
+import { PASSES, money, quote, price, usd, jmdTotal } from "@/lib/passes";
 
 export const dynamic = "force-dynamic";
 
@@ -41,22 +41,32 @@ export default async function Pay({ params, searchParams }: { params: Promise<{ 
     );
   }
 
+  const qq = quote({ pass: t.pass, adults: t.adults, children: t.children, extraChairs: t.extra_chairs });
   return (
-    <div className="lynk">
-      <header>Payment (simulated)</header>
+    <div className="sco">
+      <header><b>Sunny Beach Inn</b><span className="pill pending">TEST MODE · simulated Stripe</span></header>
       <div className="body">
-        <div className="muted" style={{ fontSize: ".8rem" }}>SIMULATED. Stands in for the real card checkout until Stripe is connected.</div>
-        <h2 style={{ fontFamily: "Arial" }}>Sunny Beach Inn</h2>
-        {summary}
-        {(sp.declined || t.status === "declined") && <div className="err">Payment not completed: declined, or the beach filled up or closed for that day. No ticket was issued and you were not charged.</div>}
+        <div className="muted" style={{ fontSize: ".85rem", marginBottom: ".4rem" }}>{PASSES[t.pass].name} · {t.visit_date}</div>
+        {qq?.lineItems.map((l) => (
+          <div className="li" key={l.name}><span>{l.qty} × {l.name}</span><span style={{ textAlign: "right", whiteSpace: "nowrap" }}>{usd(l.unit * l.qty)} <small>({jmdTotal([l])})</small>{l.qty > 1 && <><br /><small>{price(l.unit)} each</small></>}</span></div>
+        ))}
+        <div className="tot"><span>Total due</span><span style={{ textAlign: "right" }}>{money(t.total, t.currency, t.jmd_display)}</span></div>
+        <p className="muted" style={{ fontSize: ".78rem", margin: ".3rem 0 1rem" }}>Charged in US dollars.</p>
+        {(sp.declined || t.status === "declined") && <div className="err">Payment not completed: card declined, or the beach filled up or closed for that day. You were not charged and no pass was issued.</div>}
         {t.status === "pending" && (
-          <form className="big">
+          <form>
             <input type="hidden" name="id" value={id} />
-            <button className="btn sea" formAction={lynkApprove}>Approve payment</button>
-            <button className="btn red" formAction={lynkDecline}>Decline</button>
+            <div className="muted" style={{ fontSize: ".8rem" }}>Email</div>
+            <div className="field">{t.email}</div>
+            <div className="muted" style={{ fontSize: ".8rem", marginTop: ".5rem" }}>Card information</div>
+            <div className="field">4242 4242 4242 4242 <span style={{ float: "right" }}>12 / 34 · 123</span></div>
+            <div className="field">{t.name}</div>
+            <button className="pay" formAction={simApprove} style={{ marginTop: ".8rem" }}>Pay {money(t.total, t.currency)}</button>
+            <button className="decl" formAction={simDecline}>Simulate a declined card</button>
           </form>
         )}
         {t.status === "declined" && <a className="btn block" href="/">Back to passes</a>}
+        <div className="powered">Simulated checkout · no real card is charged · Powered by Stripe when live</div>
       </div>
     </div>
   );
