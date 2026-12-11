@@ -5,8 +5,9 @@ import { headers } from "next/headers";
 import { createCheckout, stripeEnabled } from "./stripe";
 import { confirmPayment } from "./payments";
 import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
+import type { PoolClient } from "pg";
 import { quote, todayJM, ITEMS, jmdSum, PASSES, type PassKey } from "./passes";
-import { closedForToday, getCapacity, taken } from "./capacity";
+import { closedForToday, getCapacity, taken, onBeach, phaseFor } from "./capacity";
 import { revalidatePath } from "next/cache";
 
 const STAFF = "Security Guard 1";
@@ -28,7 +29,7 @@ export async function createOrder(_: unknown, fd: FormData): Promise<{ error?: s
   const date = str(fd.get("date"), 10);
   const today = todayJM();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today) return { error: "Pick today or a future date." };
-  if (closedForToday(date)) return { error: "Bookings for today close at 4 PM (the beach closes at 5 PM). Please pick another day." };
+  if (await closedForToday(date)) return { error: "Bookings for today closed at 4 PM (the beach closes at 5 PM). Please pick another day." };
   const name = str(fd.get("name"));
   const phone = str(fd.get("phone"), 30);
   const email = str(fd.get("email"));
@@ -86,7 +87,7 @@ async function simResult(fd: FormData, approve: boolean) {
     if (approve) {
       const [tk] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d, people FROM flow_ticket WHERE id=$1`, [id])).rows;
       await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-cap-' || $1))`, [tk.d]);
-      if ((await taken(tk.d, c, id)) + tk.people > (await getCapacity(c)) || closedForToday(tk.d)) { approve = false; }
+      if ((await taken(tk.d, c, id)) + tk.people > (await getCapacity(c)) || (await closedForToday(tk.d, c))) { approve = false; }
     }
     if (approve) {
       await c.query(`UPDATE flow_ticket SET status='paid', lynk_ref=$2, paid_at=now() WHERE id=$1`, [id, ref]);
@@ -164,24 +165,103 @@ export async function gateMove(rawId: string, dir: "in" | "out", n: number): Pro
     if (t.status !== "paid") return { msg: "NOT PAID — do not admit.", tone: "red" as const };
     if (t.d !== today) return { msg: `WRONG DAY — ticket is for ${t.d}.`, tone: "red" as const };
     if (dir === "in") {
-      if (closedForToday(today)) return { msg: "ENTRY CLOSED — no entry after 4 PM (beach closes at 5 PM).", tone: "red" as const };
+      if (await closedForToday(today, c)) return { msg: "ENTRY CLOSED — no entry after 4 PM (beach closes at 5 PM).", tone: "red" as const };
       if (t.admitted_total + n > t.people) return { msg: t.admitted_total >= t.people ? "Everyone on this ticket has already entered. Do not admit." : `Only ${t.people - t.admitted_total} more can enter on this ticket.`, tone: "red" as const };
       const cap = await getCapacity(c);
-      const [s] = (await c.query(`SELECT COALESCE(SUM(inside),0)::int AS n FROM flow_ticket WHERE visit_date=$1`, [today])).rows;
-      if (s.n + n > cap) return { msg: `BEACH FULL — ${s.n}/${cap} on the beach. Wait for someone to leave.`, tone: "red" as const };
+      const here = await onBeach(today, c);
+      if (here + n > cap) return { msg: `BEACH FULL — ${here}/${cap} on the beach. Wait for someone to leave.`, tone: "red" as const };
       await c.query(`UPDATE flow_ticket SET inside = inside + $2, admitted_total = admitted_total + $2 WHERE id=$1`, [id, n]);
       await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'in',$2)`, [id, `${n} entered · ${STAFF}`]);
       return { msg: `ADMITTED ${n}. Welcome!`, tone: "green" as const };
     } else {
-      if (n > t.inside) return { msg: `Only ${t.inside} from this ticket are inside.`, tone: "red" as const };
-      await c.query(`UPDATE flow_ticket SET inside = inside - $2, left_total = left_total + $2 WHERE id=$1`, [id, n]);
-      await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left · ${STAFF}`]);
-      const cap = await getCapacity(c);
-      const open = Math.max(0, cap - (await taken(today, c)));
-      return { msg: `${n} LEFT — ${open} of ${cap} spots now available.`, tone: "amber" as const };
+      return checkOut(c, id, t.inside, n, STAFF, today);
     }
   });
   return view(id, res.msg, res.tone);
+}
+
+async function spotsMsg(c: PoolClient, today: string) {
+  const cap = await getCapacity(c);
+  const open = Math.max(0, cap - (await taken(today, c)));
+  const closed = await closedForToday(today, c);
+  return closed ? `${await onBeach(today, c)} still on the beach.` : `${open} of ${cap} spots now available.`;
+}
+
+async function checkOut(c: PoolClient, id: string, inside: number, n: number, who: string, today: string) {
+  if (inside < 1) return { msg: "Nobody from this ticket is on the beach.", tone: "red" as const };
+  if (n > inside) return { msg: `Only ${inside} from this ticket are on the beach.`, tone: "red" as const };
+  await c.query(`UPDATE flow_ticket SET inside = inside - $2, left_total = left_total + $2 WHERE id=$1`, [id, n]);
+  await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [id, `${n} left · ${who}`]);
+  return { msg: `${n} LEFT — ${await spotsMsg(c, today)}`, tone: "amber" as const };
+}
+
+/** Guest checks themselves out (ticket page "I'm leaving" or the exit-sign page). Holding the ticket link/code is enough. */
+async function selfOut(id: string, n: number, how: string): Promise<{ ok: boolean; msg: string }> {
+  const today = todayJM();
+  if (!Number.isInteger(n) || n < 1 || n > 50) return { ok: false, msg: "Pick how many are leaving." };
+  return tx(async (c) => {
+    await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-gate-' || $1))`, [today]);
+    const [t] = (await c.query(`SELECT status, to_char(visit_date,'YYYY-MM-DD') AS d, inside FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
+    if (!t || t.status !== "paid" || t.d !== today) return { ok: false, msg: "This pass isn't on the beach today." };
+    const r = await checkOut(c, id, t.inside, n, how, today);
+    return { ok: r.tone !== "red", msg: r.tone === "red" ? r.msg : "Thanks for visiting Sunny Beach Inn! You're checked out." };
+  });
+}
+
+export async function selfCheckout(fd: FormData) {
+  const id = str(fd.get("id"), 40);
+  const r = await selfOut(id, int(fd.get("n")), "self check-out (ticket page)");
+  redirect(`/ticket/${id}?out=${r.ok ? "1" : "0"}`);
+}
+
+export async function leaveByCode(_: unknown, fd: FormData): Promise<{ ok?: boolean; msg?: string }> {
+  const raw = str(fd.get("code"), 80);
+  const id = await resolve(raw);
+  if (!id) return { ok: false, msg: "Code not found. Check the code on your pass and try again." };
+  return selfOut(id, int(fd.get("n")), "self check-out (exit sign)");
+}
+
+/** Security counts people walking out without scanning. Keeps the headcount accurate. */
+export async function quickExit(n: number): Promise<{ ok: boolean; msg: string }> {
+  const today = todayJM();
+  if (!Number.isInteger(n) || n < 1 || n > 20) return { ok: false, msg: "Pick how many left." };
+  return tx(async (c) => {
+    await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-gate-' || $1))`, [today]);
+    const here = await onBeach(today, c);
+    if (n > here) return { ok: false, msg: `Only ${here} counted on the beach.` };
+    await c.query(`INSERT INTO flow_exit (visit_date, n, source) VALUES ($1,$2,'quick')`, [today, n]);
+    await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES (NULL,'out_quick',$1)`, [`${n} counted out at the exit (no scan) · ${STAFF}`]);
+    return { ok: true, msg: `${n} counted out — ${await spotsMsg(c, today)}` };
+  });
+}
+
+/** 5 PM: everyone still counted on the beach is marked as left. */
+export async function clearBeach(fd?: FormData): Promise<{ ok: boolean; msg: string }> {
+  const today = todayJM();
+  const who = fd ? "Mrs Dibbs" : STAFF;
+  const res = await tx(async (c) => {
+    await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-gate-' || $1))`, [today]);
+    const p = await phaseFor(today, c);
+    if (p.phase !== "beach_closed") return { ok: false, msg: "The beach closes at 5 PM. Clearing is only available after closing." };
+    const rows = (await c.query(`UPDATE flow_ticket SET left_total = left_total + inside, inside = 0 WHERE visit_date=$1 AND status='paid' AND inside > 0 RETURNING id, (left_total) AS lt`, [today])).rows;
+    for (const r of rows) await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES ($1,'out',$2)`, [r.id, `Marked left at closing · ${who}`]);
+    await c.query(`INSERT INTO flow_event (ticket_id, kind, detail) VALUES (NULL,'closing',$1)`, [`Beach cleared at closing (${rows.length} ticket${rows.length === 1 ? "" : "s"}) · ${who}`]);
+    return { ok: true, msg: `Beach cleared — everyone marked as left (${rows.length} ticket${rows.length === 1 ? "" : "s"}).` };
+  });
+  if (fd) revalidatePath("/admin");
+  return res;
+}
+export async function clearBeachAdmin(fd: FormData) { await clearBeach(fd); }
+
+/** Demo only: pretend it's a given time today, to show the 4 PM / 5 PM rules. Empty = real time. */
+export async function setDemoTime(fd: FormData) {
+  const v = str(fd.get("demo_time"), 5);
+  if (/^\d{2}:\d{2}$/.test(v)) {
+    await q(`INSERT INTO flow_setting (key, value) VALUES ('demo_time',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [v]);
+  } else {
+    await q(`DELETE FROM flow_setting WHERE key='demo_time'`);
+  }
+  revalidatePath("/admin");
 }
 
 export async function redeem(rawId: string, item: string, station: "kitchen" | "staff" = "staff"): Promise<ScanView> {

@@ -2,14 +2,8 @@ import type { PoolClient } from "pg";
 import { q } from "./db";
 import { todayJM } from "./passes";
 
-export const CLOSE_HOUR = 16; // booking & entry close 4 PM; beach closes 5 PM
-
-export function nowHourJM(): number {
-  return Number(new Date().toLocaleString("en-US", { timeZone: "America/Jamaica", hour: "numeric", hour12: false })) % 24;
-}
-export function closedForToday(date: string): boolean {
-  return date === todayJM() && nowHourJM() >= CLOSE_HOUR;
-}
+export const LAST_ENTRY = 16 * 60; // 4:00 PM — no more bookings or entry for today
+export const BEACH_CLOSE = 17 * 60; // 5:00 PM — beach closes, clear everyone out
 
 type Runner = { query: PoolClient["query"] } | null;
 async function run<T>(c: Runner, sql: string, p: unknown[]): Promise<T[]> {
@@ -17,26 +11,76 @@ async function run<T>(c: Runner, sql: string, p: unknown[]): Promise<T[]> {
   return q<T>(sql, p);
 }
 
+async function setting(key: string, c: Runner = null): Promise<string | null> {
+  const [r] = await run<{ value: string }>(c, `SELECT value FROM flow_setting WHERE key=$1`, [key]);
+  return r?.value ?? null;
+}
+
+/** Minutes since midnight in Jamaica. Admin can set a demo time ("HH:MM") to show the 4 PM / 5 PM rules. */
+export async function nowMinutesJM(c: Runner = null): Promise<{ minutes: number; demo: boolean }> {
+  const demo = await setting("demo_time", c);
+  if (demo && /^\d{2}:\d{2}$/.test(demo)) {
+    const [h, m] = demo.split(":").map(Number);
+    return { minutes: h * 60 + m, demo: true };
+  }
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Jamaica", hour: "numeric", minute: "numeric", hour12: false }).formatToParts(new Date());
+  const h = Number(parts.find((p) => p.type === "hour")?.value) % 24;
+  const m = Number(parts.find((p) => p.type === "minute")?.value);
+  return { minutes: h * 60 + m, demo: false };
+}
+
+export type Phase = "open" | "entry_closed" | "beach_closed";
+export async function phaseFor(date: string, c: Runner = null): Promise<{ phase: Phase; minutes: number; demo: boolean }> {
+  const now = await nowMinutesJM(c);
+  if (date !== todayJM()) return { phase: date < todayJM() ? "beach_closed" : "open", ...now };
+  const phase: Phase = now.minutes >= BEACH_CLOSE ? "beach_closed" : now.minutes >= LAST_ENTRY ? "entry_closed" : "open";
+  return { phase, ...now };
+}
+/** True once today's 4 PM cut-off has passed: no new bookings or entries for today. */
+export async function closedForToday(date: string, c: Runner = null): Promise<boolean> {
+  return (await phaseFor(date, c)).phase !== "open";
+}
+
 export async function getCapacity(c: Runner = null): Promise<number> {
-  const [r] = await run<{ value: string }>(c, `SELECT value FROM flow_setting WHERE key='capacity'`, []);
-  const n = Number(r?.value);
+  const n = Number(await setting("capacity", c));
   return Number.isInteger(n) && n > 0 ? n : 200;
 }
 
-/** Spots held for a date: everyone on paid tickets (and fresh unpaid holds) minus people who have left. */
+/** People counted out at the exit without scanning a code. */
+export async function quickExits(date: string, c: Runner = null): Promise<number> {
+  const [r] = await run<{ n: number }>(c, `SELECT COALESCE(SUM(n),0)::int AS n FROM flow_exit WHERE visit_date=$1`, [date]);
+  return r.n;
+}
+
+/** Spots held for a date: paid tickets (and fresh unpaid holds) minus everyone who has left. */
 export async function taken(date: string, c: Runner = null, excludeId?: string): Promise<number> {
   const [r] = await run<{ n: number }>(c,
     `SELECT COALESCE(SUM(people - left_total),0)::int AS n FROM flow_ticket
      WHERE visit_date=$1 AND id <> $2 AND (status='paid' OR (status='pending' AND created_at > now() - interval '35 minutes'))`,
     [date, excludeId ?? ""]);
-  return r.n;
+  return Math.max(0, r.n - (await quickExits(date, c)));
+}
+
+/** People on the beach right now (scanned in, minus scanned out, minus quick exits). */
+export async function onBeach(date: string, c: Runner = null): Promise<number> {
+  const [r] = await run<{ n: number }>(c, `SELECT COALESCE(SUM(inside),0)::int AS n FROM flow_ticket WHERE visit_date=$1 AND status='paid'`, [date]);
+  return Math.max(0, r.n - (await quickExits(date, c)));
 }
 
 export async function live(date: string) {
   const capacity = await getCapacity();
-  const [r] = await q<{ inside: number; left: number; arrived: number; booked: number }>(
-    `SELECT COALESCE(SUM(inside),0)::int inside, COALESCE(SUM(left_total),0)::int "left", COALESCE(SUM(admitted_total),0)::int arrived, COALESCE(SUM(people),0)::int booked
+  const [r] = await q<{ left: number; arrived: number; booked: number }>(
+    `SELECT COALESCE(SUM(left_total),0)::int "left", COALESCE(SUM(admitted_total),0)::int arrived, COALESCE(SUM(people),0)::int booked
      FROM flow_ticket WHERE visit_date=$1 AND status='paid'`, [date]);
   const t = await taken(date);
-  return { date, capacity, onBeach: r.inside, left: r.left, arrived: r.arrived, booked: r.booked, spotsLeft: Math.max(0, capacity - t), closed: closedForToday(date), today: todayJM() };
+  const here = await onBeach(date);
+  const p = await phaseFor(date);
+  return {
+    date, capacity, today: todayJM(),
+    onBeach: here,
+    left: Math.max(0, r.arrived - here), // everyone who came in and isn't counted on the beach arrived: r.arrived, booked: r.booked,
+    spotsLeft: Math.min(capacity, Math.max(0, capacity - t)),
+    closed: p.phase !== "open", phase: p.phase, demoTime: p.demo, nowMinutes: p.minutes,
+    minsToLastEntry: LAST_ENTRY - p.minutes, minsToClose: BEACH_CLOSE - p.minutes,
+  };
 }

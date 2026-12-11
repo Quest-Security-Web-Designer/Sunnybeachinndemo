@@ -54,6 +54,13 @@ ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 
 ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS jmd_display int;
 ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS stripe_session text;
 ALTER TABLE flow_ticket ADD COLUMN IF NOT EXISTS pay_url text;
+CREATE TABLE IF NOT EXISTS flow_exit (
+  id bigserial PRIMARY KEY,
+  visit_date date NOT NULL,
+  n int NOT NULL CHECK (n > 0),
+  source text NOT NULL,
+  at timestamptz NOT NULL DEFAULT now()
+);
 `;
 
 async function ensureSchema() {
