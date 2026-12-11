@@ -210,8 +210,9 @@ async function selfOut(id: string, n: number, how: string): Promise<{ ok: boolea
 
 export async function selfCheckout(fd: FormData) {
   const id = str(fd.get("id"), 40);
-  const r = await selfOut(id, int(fd.get("n")), "self check-out (ticket page)");
-  redirect(`/ticket/${id}?out=${r.ok ? "1" : "0"}`);
+  const fromSign = fd.get("from") === "sign";
+  const r = await selfOut(id, int(fd.get("n")), fromSign ? "self check-out (exit sign)" : "self check-out (ticket page)");
+  redirect(fromSign ? `/leave?out=${r.ok ? "1" : "0"}` : `/ticket/${id}?out=${r.ok ? "1" : "0"}`);
 }
 
 export async function leaveByCode(_: unknown, fd: FormData): Promise<{ ok?: boolean; msg?: string }> {

@@ -5,6 +5,7 @@ import { PASSES, ITEMS, money } from "@/lib/passes";
 import { confirmPayment } from "@/lib/payments";
 import { selfCheckout } from "@/lib/actions";
 import { todayJM } from "@/lib/passes";
+import Remember from "./Remember";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,7 @@ export default async function TicketPage({ params, searchParams }: { params: Pro
   const canLeave = t.inside > 0 && t.visit_date === todayJM();
   return (
     <main className="wrap" style={{ maxWidth: 520 }}>
+      <Remember id={id} />
       {out === "1" && <div className="card center" role="status" style={{ borderLeft: "6px solid var(--green)" }}><b>Thanks for visiting Sunny Beach Inn! You&apos;re checked out.</b></div>}
       {out === "0" && <div className="card center" role="status" style={{ borderLeft: "6px solid var(--coral)" }}><b>Couldn&apos;t check out. Please see security at the exit.</b></div>}
       {canLeave && (
