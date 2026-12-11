@@ -21,7 +21,7 @@ export const POST = route(async (req: Request) => {
   const staff = await requireUser(GATE_ROLES);
   const { accountId, code, label } = await parseJson(req, Body);
   const dev = await deviceId();
-  const rl = await rateLimit(`scan:${staff.id}:${dev ?? "-"}`, SCAN_LIMIT.limit, SCAN_LIMIT.windowSec);
+  const rl = await rateLimit(`scan:${staff.id}`, SCAN_LIMIT.limit, SCAN_LIMIT.windowSec);
   if (!rl.ok) throw new HttpError(429, "Too many scans. Wait a moment.");
   const exists = await prisma.account.findUnique({ where: { id: accountId }, select: { id: true } });
   if (!exists) throw new HttpError(404, "Guest account not found.");

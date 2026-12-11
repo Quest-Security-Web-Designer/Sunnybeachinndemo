@@ -8,7 +8,7 @@ import { canUseOutlet, isAdmin, type SessionUser } from "./roles";
 import { resolveScan, SCAN_MESSAGES, type AccountSummary, type ScanResult } from "./scan";
 import { getSettings } from "./settings";
 import { creditExpiryInstant, dbToDate, jmDateString } from "./time";
-import { HttpError } from "./auth";
+import { HttpError } from "./http-error";
 
 /** In-person methods. Card and Lynk come first in the UI; cash is allowed but discouraged. */
 export const IN_PERSON_METHODS = ["credits", "card", "lynk", "cash"] as const;

@@ -377,6 +377,14 @@ model RateLimit {
   count       Int
 }
 
+/// Session JWTs revoked by sign-out (by jti). Rows can be deleted once expiresAt has passed.
+model RevokedSession {
+  jti       String   @id
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
 /// Outbox / log of every email we tried to send (also lets the demo show emails when RESEND_API_KEY is unset).
 model EmailLog {
   id         String   @id @default(cuid())

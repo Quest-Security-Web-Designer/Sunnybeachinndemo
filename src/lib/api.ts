@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { HttpError, jsonError } from "./auth";
+import { HttpError, jsonError } from "./http-error";
 
 /** Parse a JSON request body with a zod schema; throws HttpError(400) with a friendly message. */
 export async function parseJson<T extends z.ZodType>(req: Request, schema: T): Promise<z.infer<T>> {

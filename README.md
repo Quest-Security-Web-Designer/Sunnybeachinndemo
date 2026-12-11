@@ -148,7 +148,7 @@ A balance is always `SUM(amount)` over the account's ledger entries. A Postgres 
 
 - A booking QR encodes `https://<app>/q/SBI1.<token>.<sig>`. The token is a **128-bit random** value (base64url); the signature is a truncated **HMAC-SHA256** with `QR_SIGNING_SECRET`. The code holds no personal data and no balance.
 - A wristband code is `SBW1.<96-bit id>.<sig>`, signed with a different HMAC domain so a wristband signature can't be reused as a QR signature.
-- All validation happens on the server in `resolveScan()`, in this order: HMAC check → DB lookup → rules (not valid before the date, expired after it, cancelled, deactivated band, **spending requires checked in**, credits blocked after the expiry time). It is **rate-limited** (60 scans/min per staff member and device; 20/min per IP for public views) and **every attempt is logged** to ScanLog.
+- All validation happens on the server in `resolveScan()`, in this order: HMAC check → DB lookup → rules (not valid before the date, expired after it, cancelled, deactivated band, **spending requires checked in**, credits blocked after the expiry time). It is **rate-limited** (120 scans/min per staff member (the client-sent device id is not part of the key); 20/min per IP for public views) and **every attempt is logged** to ScanLog.
 - Before check-in the QR does not work at outlets. Wristbands can only be linked to a checked-in account on its visit date, at most one per person on the booking. A deactivated band is rejected everywhere and can't be re-linked.
 
 ### Offline gate manifest

@@ -6,7 +6,8 @@ import { applyPaymentResult, BookingInputError, CapacityError } from "@/lib/book
 import { getProvider } from "@/lib/payments/registry";
 import { lynkSim } from "@/lib/payments/lynk-sim";
 import { rateLimit } from "@/lib/ratelimit";
-import { HttpError } from "@/lib/auth";
+import { HttpError } from "@/lib/http-error";
+import { ipFromHeaders } from "@/lib/client-ip";
 
 /**
  * Server helpers for the patron checkout flow (routes + pages under /book, /pay, /booking).
@@ -31,7 +32,7 @@ export function bookingPath(ref: string, viewKey: string): string {
 
 /** IP from a Request (route handlers). */
 export function reqIp(req: Request): string {
-  return (req.headers.get("x-forwarded-for")?.split(",")[0] ?? req.headers.get("x-real-ip") ?? "unknown").trim();
+  return ipFromHeaders(req.headers);
 }
 
 export async function limitOrThrow(key: string, limit: number, windowSec: number) {

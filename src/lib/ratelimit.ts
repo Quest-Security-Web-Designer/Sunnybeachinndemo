@@ -18,5 +18,5 @@ export async function rateLimit(key: string, limit: number, windowSec: number): 
   return { ok: count <= limit, count, retryAfterSec };
 }
 
-/** Scan endpoints: per staff user + device. */
-export const SCAN_LIMIT = { limit: 60, windowSec: 60 };
+/** Scan endpoints: per staff user (shared by all of that user's tablets; the device id is client-controlled so it is not part of the key). */
+export const SCAN_LIMIT = { limit: 120, windowSec: 60 };

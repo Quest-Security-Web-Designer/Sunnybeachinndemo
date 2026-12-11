@@ -95,7 +95,7 @@ async function log(ctx: ScanContext, kind: string, result: ScanResult, prefix: s
 /**
  * Resolve ANY scanned code (booking QR or wristband) to an account and evaluate its state for `ctx.action`.
  * - Verifies the HMAC, looks everything up in the DB (the code itself carries no data).
- * - Rate-limits per staff+device (or per IP for public views).
+ * - Rate-limits per staff user (or per IP for public views).
  * - Logs every attempt, valid or not.
  *
  * Rules:
@@ -108,7 +108,7 @@ async function log(ctx: ScanContext, kind: string, result: ScanResult, prefix: s
  * Spending actions return ok with creditsExpired=true after the expiry time; callers must block charges/top-ups then.
  */
 export async function resolveScan(raw: string, ctx: ScanContext): Promise<ResolveOutcome> {
-  const rlKey = ctx.staffId ? `scan:${ctx.staffId}:${ctx.deviceId ?? "-"}` : `scan-ip:${ctx.ip ?? "unknown"}`;
+  const rlKey = ctx.staffId ? `scan:${ctx.staffId}` : `scan-ip:${ctx.ip ?? "unknown"}`; // never key on the client-supplied device id
   const rl = await rateLimit(rlKey, ctx.staffId ? SCAN_LIMIT.limit : 20, SCAN_LIMIT.windowSec);
   if (!rl.ok) {
     await log(ctx, "unknown", "rate_limited", null, null);
