@@ -180,20 +180,23 @@ async function setItems(c: PoolClient, id: string, items: Record<string, number>
   for (const [item, qty] of Object.entries(items)) await c.query(`INSERT INTO flow_item (ticket_id, item, qty) VALUES ($1,$2,$3)`, [id, item, qty]);
 }
 
-type Existing = { id: string; status: string; d: string; pass: PassKey; adults: number; children: number; people: number; admitted_total: number; inside: number; name: string; email: string; phone: string };
+type Existing = { id: string; status: string; d: string; pass: PassKey; adults: number; children: number; people: number; total: number; admitted_total: number; inside: number; name: string; email: string; phone: string };
 
 /**
- * Apply one room line. `paid` is the reservation's paid gate (only consulted for lines that aren't paid yet).
- * Returns the new ticket id when one was created. Idempotent. Tickets that became paid (with an email address)
- * are added to res.toEmail.
+ * Apply one room line. `paid` is the reservation's paid gate: true = confirmed paid, false = Cloudbeds shows it
+ * is NOT paid, null = not checked (or the check failed). A line that isn't paid yet only becomes paid on true;
+ * a paid, unused ticket goes back to 'pending' only on an explicit false (money owing again, e.g. after a
+ * package change or a refund). Returns the new ticket id when one was created. Idempotent. Tickets that
+ * became paid (with an email address) are added to res.toEmail.
  */
-async function applyLine(l: CbLine, res: ApplyResult, today: string, paid: boolean): Promise<string | null> {
+async function applyLine(l: CbLine, res: ApplyResult, today: string, paidState: boolean | null): Promise<string | null> {
+  const paid = paidState === true;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(l.visitDate)) { res.skipped++; return null; }
   return tx(async (c) => {
     const [ex0] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d FROM flow_ticket WHERE ext_ref=$1`, [l.extRef])).rows as { d: string }[];
     await lockDays(c, ex0 ? [ex0.d, l.visitDate] : [l.visitDate]);
     const [ex] = (await c.query(
-      `SELECT id, status, to_char(visit_date,'YYYY-MM-DD') d, pass, adults, children, people, admitted_total, inside, name, email, phone FROM flow_ticket WHERE ext_ref=$1 FOR UPDATE`, [l.extRef])).rows as Existing[];
+      `SELECT id, status, to_char(visit_date,'YYYY-MM-DD') d, pass, adults, children, people, total, admitted_total, inside, name, email, phone FROM flow_ticket WHERE ext_ref=$1 FOR UPDATE`, [l.extRef])).rows as Existing[];
 
     if (!ex) {
       if (!l.active || l.visitDate < today || l.visitDate > addDays(today, WINDOW_DAYS)) { res.skipped++; return null; }
@@ -245,10 +248,19 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string, paid: boole
       await c.query(`UPDATE flow_ticket SET status='paid', paid_at=now() WHERE id=$1`, [ex.id]);
       await ev(c, ex.id, "paid", `Payment confirmed in Cloudbeds ${l.reservationID} (paid in full)`);
       nowPaid = true;
+    } else if (ex.status === "paid" && paidState === false && l.visitDate >= today) {
+      if (admitted) {
+        res.alerts += await alertOnce(c, ex.id, `Cloudbeds ${l.reservationID} now shows money owing but guest was already admitted — check`);
+      } else {
+        await c.query(`UPDATE flow_ticket SET status='pending', paid_at=NULL WHERE id=$1`, [ex.id]);
+        await ev(c, ex.id, "cb_pending", `Cloudbeds ${l.reservationID} now shows money owing — pass on hold until paid (spot kept)`);
+        changed = true;
+      }
     }
     const diffs: string[] = [];
     if (ex.d !== l.visitDate) diffs.push(`date ${ex.d} → ${l.visitDate}`);
     if (ex.pass !== l.pass || ex.adults !== l.adults || ex.children !== l.children || ex.people !== l.people) diffs.push(`pass ${ex.pass} ${ex.people}p → ${l.pass} ${l.people}p`);
+    else if (ex.total !== l.total) diffs.push(`price ${ex.total / 100} → ${l.total / 100}`);
     if (diffs.length) {
       if (admitted) {
         res.alerts += await alertOnce(c, ex.id, `Changed in Cloudbeds after guest was admitted (${diffs.join(", ")}) — check`);
@@ -300,10 +312,14 @@ async function dropMissing(reservationID: string, seen: Set<string>, res: ApplyR
   }
 }
 
-/** Confirms a reservation is paid with one getReservation call, cached per reservation for this checker's lifetime. */
-export type PaidChecker = { check: (reservationID: string) => Promise<boolean>; calls: () => number };
+/**
+ * Confirms a reservation is paid with one getReservation call, cached per reservation for this checker's lifetime.
+ * true = paid in full, false = Cloudbeds answered and it is not, null = couldn't ask (error): treated as "not
+ * paid yet" for new payments, but never used to take a paid pass away.
+ */
+export type PaidChecker = { check: (reservationID: string) => Promise<boolean | null>; calls: () => number };
 export function paidChecker(): PaidChecker {
-  const cache = new Map<string, Promise<boolean>>();
+  const cache = new Map<string, Promise<boolean | null>>();
   let calls = 0;
   return {
     calls: () => calls,
@@ -312,8 +328,8 @@ export function paidChecker(): PaidChecker {
       if (!p) {
         calls++;
         p = cbGetOne("getReservation", { propertyID: propertyId(), reservationID: rid })
-          .then((r) => isPaid(r))
-          .catch((e) => { console.error("Cloudbeds getReservation failed:", safeErr(e)); return false; }); // unknown = not paid yet; re-checked later
+          .then((r) => (r ? isPaid(r) : null))
+          .catch((e) => { console.error("Cloudbeds getReservation failed:", safeErr(e)); return null; }); // unknown: re-checked later
         cache.set(rid, p);
       }
       return p;
@@ -324,8 +340,12 @@ export function paidChecker(): PaidChecker {
 /**
  * Apply a batch of Cloudbeds reservations (exported for tests). Returns the tickets that should get their
  * receipt email in `toEmail` (just became paid, with an address); pass `{ email: true }` to send them here.
- * The paid gate is confirmed with getReservation only when the list data doesn't already rule it out AND
- * a line of the reservation would become paid (new in the import window, or currently pending/declined).
+ * The paid gate is asked with getReservation only when needed:
+ *  - a line could become paid (new in the import window, or currently pending/declined) and the list data
+ *    doesn't already rule it out, or
+ *  - an unused PAID ticket's package, people or price changed (an upgrade may leave money owing).
+ * When the list data itself shows money owing (or the reservation is no longer confirmed), unused paid
+ * tickets go back to 'pending' without a call.
  */
 export async function applyReservations(list: CbReservation[], opts: { email?: boolean; checker?: PaidChecker } = {}): Promise<ApplyResult> {
   const res: ApplyResult = { created: [], updated: 0, cancelled: 0, alerts: 0, skipped: 0, toEmail: [] };
@@ -334,12 +354,23 @@ export async function applyReservations(list: CbReservation[], opts: { email?: b
   for (const r of list) {
     const lines = linesFor(r);
     const rid = clean(r.reservationID, 40);
-    let paid = false;
+    let paid: boolean | null = null;
     const live = lines.filter((l) => l.active);
-    if (rid && live.length && mayBePaid(r)) {
-      const st = new Map((await q<{ ext_ref: string; status: string }>(`SELECT ext_ref, status FROM flow_ticket WHERE ext_ref = ANY($1::text[])`, [live.map((l) => l.extRef)])).map((x) => [x.ext_ref, x.status]));
+    if (rid && live.length) {
+      type Row = { ext_ref: string; status: string; pass: string; people: number; total: number; used: boolean };
+      const st = new Map((await q<Row>(
+        `SELECT ext_ref, status, pass, people, total, (admitted_total > 0 OR inside > 0) used FROM flow_ticket WHERE ext_ref = ANY($1::text[])`,
+        [live.map((l) => l.extRef)])).map((x) => [x.ext_ref, x]));
       const inWindow = (l: CbLine) => /^\d{4}-\d{2}-\d{2}$/.test(l.visitDate) && l.visitDate >= today && l.visitDate <= addDays(today, WINDOW_DAYS);
-      if (live.some((l) => (st.has(l.extRef) ? st.get(l.extRef) !== "paid" : inWindow(l)))) paid = await checker.check(rid);
+      const mayBecomePaid = live.some((l) => { const x = st.get(l.extRef); return x ? x.status !== "paid" : inWindow(l); });
+      const paidChanged = live.some((l) => { const x = st.get(l.extRef); return !!x && x.status === "paid" && !x.used && (x.pass !== l.pass || x.people !== l.people || x.total !== l.total); });
+      const hasPaid = live.some((l) => st.get(l.extRef)?.status === "paid");
+      if (!mayBePaid(r)) {
+        // The list already shows it isn't paid. checked_out says nothing about money: leave paid tickets alone.
+        paid = String(r.status ?? "") === "checked_out" && hasPaid ? null : false;
+      } else if (mayBecomePaid || paidChanged) {
+        paid = await checker.check(rid);
+      }
     }
     for (const l of lines) {
       const id = await applyLine(l, res, today, paid);
@@ -484,12 +515,33 @@ export async function syncReservation(reservationID: string): Promise<SyncResult
 }
 
 /** Atomically claim the right to sync if the last attempt is older than `seconds`. */
-async function claim(seconds: number): Promise<boolean> {
+async function claim(seconds: number, key = "cb_last_sync"): Promise<boolean> {
   const r = await q(
-    `INSERT INTO flow_setting (key, value) VALUES ('cb_last_sync', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value
+    `INSERT INTO flow_setting (key, value) VALUES ($3, $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value
      WHERE CASE WHEN flow_setting.value ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN flow_setting.value::timestamptz < now() - make_interval(secs => $2) ELSE true END
-     RETURNING key`, [new Date().toISOString(), seconds]);
+     RETURNING key`, [new Date().toISOString(), seconds, key]);
   return r.length > 0;
+}
+
+/**
+ * Gate scan of a Cloudbeds pass still waiting for payment: re-import that one reservation (a payment taken
+ * after the booking, e.g. at the front desk, sends no status webhook). At most once a minute per reservation,
+ * waits at most `timeoutMs` (the sync carries on in the background). Never throws.
+ */
+export async function recheckReservation(reservationID: string, timeoutMs = 6000): Promise<void> {
+  try {
+    const rid = clean(reservationID, 40);
+    if (!/^[A-Za-z0-9-]{1,40}$/.test(rid) || !(await enabled())) return;
+    await q(`DELETE FROM flow_setting WHERE key LIKE 'cb_recheck:%' AND CASE WHEN value ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN value::timestamptz < now() - interval '1 day' ELSE true END`);
+    if (!(await claim(60, `cb_recheck:${rid}`))) return;
+    const p = syncReservation(rid).catch(() => undefined);
+    try { after(() => p); } catch { /* outside a request */ }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([p, new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]);
+    clearTimeout(timer);
+  } catch (e) {
+    console.error("recheckReservation:", safeErr(e));
+  }
 }
 
 async function enabled(): Promise<boolean> {

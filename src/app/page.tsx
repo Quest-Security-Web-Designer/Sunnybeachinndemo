@@ -12,7 +12,7 @@ export default function Home() {
           <div className="p-wrap">
             <p className="p-eyebrow">Cutlass Bay · Ocho Rios</p>
             <h1>Beach Passes</h1>
-            <p className="lead">Spend the day on our beach, with the pier and the bay right in front of you. Book online, pay securely, and your QR pass is emailed to you.</p>
+            <p className="lead">Spend the day on our beach, with the pier and the bay right in front of you. Book online, pay securely, and your QR passes are emailed to you.</p>
           </div>
         </section>
         <section className="p-sec">

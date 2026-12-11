@@ -26,16 +26,16 @@ export default function BuyForm({ today }: { today: string }) {
   const [touched, setTouched] = useState(false);
   const b = booking(pass, people);
 
-  const loadDays = (n: number) => fetch(`/api/availability?people=${n}`, { cache: "no-store" }).then((r) => r.json()).then((j) => setDays(j.days)).catch(() => {});
+  const loadDays = (n: number) => fetch(`/api/availability?people=${n}&pass=${pass}`, { cache: "no-store" }).then((r) => r.json()).then((j) => setDays(j.days)).catch(() => {});
   // Which days can take this group. The server only says yes/no; guests never see capacity numbers.
   useEffect(() => {
     if (!b) return;
     let on = true;
-    const tick = () => fetch(`/api/availability?people=${b.people}`, { cache: "no-store" }).then((r) => r.json()).then((j) => on && setDays(j.days)).catch(() => {});
+    const tick = () => fetch(`/api/availability?people=${b.people}&pass=${pass}`, { cache: "no-store" }).then((r) => r.json()).then((j) => on && setDays(j.days)).catch(() => {});
     tick();
     const t = setInterval(tick, 20000);
     return () => { on = false; clearInterval(t); };
-  }, [b?.people]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [b?.people, pass]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Server answer: hand-off panel, or back to the date step with the right message.
   useEffect(() => {
@@ -154,7 +154,9 @@ export default function BuyForm({ today }: { today: string }) {
 
             <a className="p-btn p-btn-sun p-btn-block p-btn-big" href={h.url} style={{ marginTop: 20 }}>Continue to secure payment</a>
             <div className="p-note">
-              <p>Payment is taken securely by Sunny Beach Inn&apos;s booking system (Cloudbeds). Your QR pass is emailed to you after payment.</p>
+              <p>Payment is taken securely by Sunny Beach Inn&apos;s booking system (Cloudbeds). {h.pass !== "family" && h.qty > 1
+                ? <>After payment you&apos;ll get one QR pass per person by email ({h.qty} emails, each with its own code). Everyone shows their own pass at the entrance.</>
+                : <>Your QR pass is emailed to you after payment.</>}</p>
             </div>
             <div className="p-actions" style={{ marginTop: 18 }}>
               <button type="button" className="p-link" onClick={() => setStep(2)}>Change something</button>

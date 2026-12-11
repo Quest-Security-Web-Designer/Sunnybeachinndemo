@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { q } from "./db";
-import { todayJM } from "./passes";
+import { todayJM, type PassKey } from "./passes";
 
 export const LAST_ENTRY = 16 * 60; // 4:00 PM — no more bookings or entry for today
 export const BEACH_CLOSE = 17 * 60; // 5:00 PM — beach closes, clear everyone out
@@ -16,9 +16,15 @@ async function setting(key: string, c: Runner = null): Promise<string | null> {
   return r?.value ?? null;
 }
 
-/** Minutes since midnight in Jamaica. Admin can set a demo time ("HH:MM") to show the 4 PM / 5 PM rules. */
+/** Local testing only (ALLOW_SIMULATOR=1): the admin "demo time" and the payment simulator. */
+export const testMode = () => process.env.ALLOW_SIMULATOR?.trim() === "1";
+
+/**
+ * Minutes since midnight in Jamaica. With ALLOW_SIMULATOR=1 (local testing only) an admin "demo time"
+ * ("HH:MM") can stand in for the clock; on the live site it is ignored, so nobody can move the 4 PM cut-off.
+ */
 export async function nowMinutesJM(c: Runner = null): Promise<{ minutes: number; demo: boolean }> {
-  const demo = await setting("demo_time", c);
+  const demo = testMode() ? await setting("demo_time", c) : null;
   if (demo && /^\d{2}:\d{2}$/.test(demo)) {
     const [h, m] = demo.split(":").map(Number);
     return { minutes: h * 60 + m, demo: true };
@@ -68,6 +74,16 @@ export function holdFrom(s: Pick<CbSettings, "active" | "units" | "familyUnits">
   const f = Math.min(Math.max(0, s.familyUnits - familyBooked), u);
   return f * 4 + (u - f) * (s.unitPeople ?? 1);
 }
+/**
+ * Does the group still fit in the Cloudbeds Day Pass units for the day? Each Entry / Day Pass person takes one
+ * unit, a Family pass takes one (Family) unit. Units sold = Cloudbeds tickets, paid or awaiting payment.
+ */
+export function unitsFit(s: Pick<CbSettings, "units" | "familyUnits">, booked: { units: number; family: number }, pass: PassKey, people: number): boolean {
+  const qty = pass === "family" ? 1 : people;
+  if (booked.units + qty > s.units) return false;
+  return pass !== "family" || booked.family + 1 <= Math.min(s.familyUnits, s.units);
+}
+
 /** Cloudbeds tickets for a date (paid, or sold and awaiting payment): units (one ticket per room line), Family units, people. */
 export async function cbBooked(date: string, c: Runner = null): Promise<{ units: number; family: number; people: number }> {
   const [r] = await run<{ units: number; family: number; people: number }>(c,
@@ -108,10 +124,17 @@ export async function onBeach(date: string, c: Runner = null): Promise<number> {
 
 /**
  * Patron-facing availability for the date picker: yes/no per day, never a number.
- * A day is unavailable when people already counted for it + this group > capacity (or today's 4 PM cut-off has passed).
+ * A day is unavailable when people already counted for it + this group > capacity, when the Cloudbeds Day Pass
+ * units left can't take the group (see unitsFit), or once today's 4 PM cut-off has passed.
  */
-export async function availability(from: string, days: number, people: number): Promise<{ date: string; available: boolean; closed?: true }[]> {
+export async function availability(from: string, days: number, people: number, pass: PassKey = "day"): Promise<{ date: string; available: boolean; closed?: true }[]> {
   const cap = await getCapacity();
+  const cb = await cbSettings();
+  const unitRows = await q<{ d: string; units: number; family: number }>(
+    `SELECT to_char(visit_date,'YYYY-MM-DD') d, COUNT(*)::int units, COUNT(*) FILTER (WHERE pass='family')::int family
+     FROM flow_ticket WHERE visit_date >= $1::date AND visit_date < $1::date + $2::int AND status IN ('paid','pending') AND source='cloudbeds'
+     GROUP BY visit_date`, [from, days]);
+  const unitsBy = new Map(unitRows.map((r) => [r.d, r]));
   const rows = await q<{ d: string; n: number }>(
     `WITH held AS (
        SELECT visit_date, SUM(people - left_total)::int AS n FROM flow_ticket
@@ -130,7 +153,7 @@ export async function availability(from: string, days: number, people: number): 
   for (let i = 0; i < days; i++) {
     const date = new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10);
     const closed = date === todayJM() && todayClosed;
-    out.push(closed ? { date, available: false, closed: true } : { date, available: (takenBy.get(date) ?? 0) + people <= cap });
+    out.push(closed ? { date, available: false, closed: true } : { date, available: (takenBy.get(date) ?? 0) + people <= cap && unitsFit(cb, unitsBy.get(date) ?? { units: 0, family: 0 }, pass, people) });
   }
   return out;
 }

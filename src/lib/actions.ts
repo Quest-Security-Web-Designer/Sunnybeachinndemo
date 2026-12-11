@@ -7,9 +7,9 @@ import { emailEnabled, scheduleTicketEmail, sendTicketEmail } from "./email";
 import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
 import type { PoolClient } from "pg";
 import { todayJM, ITEMS, PASSES, booking, MAX_PEOPLE, type PassKey } from "./passes";
-import { closedForToday, getCapacity, taken, onBeach, phaseFor } from "./capacity";
+import { closedForToday, getCapacity, taken, onBeach, phaseFor, cbSettings, cbBooked, unitsFit, testMode } from "./capacity";
 import { addDays, engineChoice, engineUrl } from "./booking";
-import { ensureCloudbedsFresh, syncCloudbedsNow } from "./cloudbeds";
+import { ensureCloudbedsFresh, syncCloudbedsNow, recheckReservation } from "./cloudbeds";
 import { revalidatePath } from "next/cache";
 
 const STAFF = "Security Guard 1";
@@ -26,6 +26,7 @@ const FULLY_BOOKED = "Sorry, this date is fully booked. Please pick another day.
 export type Handoff = { pass: PassKey; people: number; date: string; url: string; pkg: string; qty: number; total: number; jmd: number };
 export type BookingState = { error?: string; full?: boolean; closed?: boolean; handoff?: Handoff };
 
+const UNAVAILABLE = "Online booking is temporarily unavailable. Please call or WhatsApp us to book your beach day.";
 const CLOSED_TODAY = "Bookings for today have closed (entry ends at 4 PM). Please pick another day.";
 const BOOK_DAYS = 42;
 
@@ -43,15 +44,24 @@ export async function createOrder(_: unknown, fd: FormData): Promise<BookingStat
   const today = todayJM();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date >= addDays(today, BOOK_DAYS)) return { error: "Please pick a date in the next six weeks." };
   if (await closedForToday(date)) return { error: CLOSED_TODAY, closed: true };
+  // Without the Cloudbeds import nobody gets a ticket for a Cloudbeds payment: don't send guests to pay.
+  const cb = await cbSettings();
+  if ((!cb.configured || !cb.enabled) && !testMode()) return { error: UNAVAILABLE };
   await ensureCloudbedsFresh(); // pick up recent Cloudbeds sales first (max ~4 s, never throws)
   // Patrons never see capacity numbers: same message whether the day is full or just can't fit this group.
+  // Two limits: people on the beach (capacity) and the Cloudbeds Day Pass units the booking engine can still sell.
   if ((await taken(date)) + b.people > (await getCapacity())) return { error: FULLY_BOOKED, full: true };
+  if (!unitsFit(cb, await cbBooked(date), pass, b.people)) return { error: FULLY_BOOKED, full: true };
   const c = engineChoice(pass, b.people);
   return { handoff: { pass, people: b.people, date, url: engineUrl(date), pkg: c.pkg, qty: c.qty, total: b.total, jmd: b.jmd } };
 }
 
 /** The payment simulator is for local testing only: off unless ALLOW_SIMULATOR=1. */
-export async function simulatorAllowed() { return process.env.ALLOW_SIMULATOR?.trim() === "1"; }
+export async function simulatorAllowed() { return testMode(); }
+
+/** A pass "paid" by the old demo checkout's payment simulator: no money was taken, so it is never valid on the live site. */
+const simulatedPaid = (t: { source: string; lynk_ref: string | null }) => t.source !== "cloudbeds" && !!t.lynk_ref?.startsWith("pi_sim_") && !testMode();
+const SIMULATED = "NOT VALID — test payment from the old demo checkout, no money was taken. Do not admit.";
 
 export async function simApprove(fd: FormData) { return simResult(fd, true); }
 export async function simDecline(fd: FormData) { return simResult(fd, false); }
@@ -129,7 +139,8 @@ async function view(id: string, message?: string, tone?: ScanView["tone"]): Prom
   let auto: string;
   let autoTone: ScanView["tone"];
   const today = todayJM();
-  if (t.status === "pending" && t.source === "cloudbeds") { auto = "NOT PAID YET — Cloudbeds still shows money owing on this booking. Do not admit until it is paid in Cloudbeds."; autoTone = "red"; }
+  if (t.status === "paid" && simulatedPaid(t)) { auto = SIMULATED; autoTone = "red"; }
+  else if (t.status === "pending" && t.source === "cloudbeds") { auto = "NOT PAID YET — Cloudbeds still shows money owing on this booking. Do not admit until it is paid in Cloudbeds."; autoTone = "red"; }
   else if (t.status !== "paid") { auto = "NOT PAID — do not admit."; autoTone = "red"; }
   else if (t.visit_date !== today) { auto = `WRONG DAY — ticket is for ${t.visit_date}.`; autoTone = "red"; }
   else if (t.admitted_total >= t.people) { auto = t.inside ? `VALID TICKET — all ${t.people} already checked in (${t.inside} on the beach).` : `TICKET USED — all ${t.people} have entered and left. Do not admit.`; autoTone = t.inside ? "green" : "amber"; }
@@ -142,7 +153,7 @@ async function view(id: string, message?: string, tone?: ScanView["tone"]): Prom
   }
   return {
     cloudbeds,
-    ok: t.status === "paid" && t.visit_date === today,
+    ok: t.status === "paid" && t.visit_date === today && !simulatedPaid(t),
     message: message ?? auto,
     tone: tone ?? autoTone,
     ticket: { id: t.id, ref: t.ref, pass: t.pass, people: t.people, adults: t.adults, children: t.children, name: t.name, visit_date: t.visit_date, status: t.status, inside: t.inside, admitted_total: t.admitted_total, left_total: t.left_total, source: t.source },
@@ -154,6 +165,10 @@ export async function scan(raw: string): Promise<ScanView> {
   if (!raw.trim()) return BAD("Enter or scan a code first.");
   const id = await resolve(raw);
   if (!id) return BAD("CODE NOT FOUND — check the code and try again. Do not admit.");
+  // A Cloudbeds pass still waiting for payment: ask Cloudbeds once more (a payment taken after the booking
+  // sends no webhook). At most once a minute per reservation; never holds the gate up for more than ~6 s.
+  const [p] = await q<{ ext_ref: string | null }>(`SELECT ext_ref FROM flow_ticket WHERE id=$1 AND source='cloudbeds' AND status='pending'`, [id]);
+  if (p?.ext_ref) await recheckReservation(p.ext_ref.split(":")[0]);
   return view(id);
 }
 
@@ -165,9 +180,10 @@ export async function gateMove(rawId: string, dir: "in" | "out", n: number): Pro
   const res = await tx(async (c) => {
     // Lock the day so two gates can't both take the last spots.
     await c.query(`SELECT pg_advisory_xact_lock(hashtext('flow-gate-' || $1))`, [today]);
-    const [t] = (await c.query(`SELECT status, to_char(visit_date,'YYYY-MM-DD') AS d, people, inside, admitted_total FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
+    const [t] = (await c.query(`SELECT status, source, lynk_ref, to_char(visit_date,'YYYY-MM-DD') AS d, people, inside, admitted_total FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
     if (!t) return { msg: "CODE NOT FOUND.", tone: "red" as const };
     if (t.status !== "paid") return { msg: "NOT PAID — do not admit.", tone: "red" as const };
+    if (dir === "in" && simulatedPaid(t)) return { msg: SIMULATED, tone: "red" as const };
     if (t.d !== today) return { msg: `WRONG DAY — ticket is for ${t.d}.`, tone: "red" as const };
     if (dir === "in") {
       if (await closedForToday(today, c)) return { msg: "ENTRY CLOSED — no entry after 4 PM (beach closes at 5 PM).", tone: "red" as const };
@@ -259,8 +275,12 @@ export async function clearBeach(fd?: FormData): Promise<{ ok: boolean; msg: str
 }
 export async function clearBeachAdmin(fd: FormData) { await clearBeach(fd); }
 
-/** Demo only: pretend it's a given time today, to show the 4 PM / 5 PM rules. Empty = real time. */
+/**
+ * Local testing only (ALLOW_SIMULATOR=1): pretend it's a given time today, to show the 4 PM / 5 PM rules.
+ * Empty = real time. On the live site this does nothing (and the clock ignores any stored demo time).
+ */
 export async function setDemoTime(fd: FormData) {
+  if (!testMode()) { await q(`DELETE FROM flow_setting WHERE key='demo_time'`); revalidatePath("/admin"); return; }
   const v = str(fd.get("demo_time"), 5);
   if (/^\d{2}:\d{2}$/.test(v)) {
     await q(`INSERT INTO flow_setting (key, value) VALUES ('demo_time',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [v]);
@@ -276,8 +296,8 @@ export async function redeem(rawId: string, item: string, station: "kitchen" | "
   const who = station === "kitchen" ? KITCHEN : STAFF;
   const today = todayJM();
   const res = await tx(async (c) => {
-    const [t] = (await c.query(`SELECT status, to_char(visit_date,'YYYY-MM-DD') AS d, inside FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
-    if (!t || t.status !== "paid") return { msg: "Not a paid ticket.", tone: "red" as const };
+    const [t] = (await c.query(`SELECT status, source, lynk_ref, to_char(visit_date,'YYYY-MM-DD') AS d, inside FROM flow_ticket WHERE id=$1 FOR UPDATE`, [id])).rows;
+    if (!t || t.status !== "paid" || simulatedPaid(t)) return { msg: "Not a paid ticket.", tone: "red" as const };
     if (t.d !== today) return { msg: `Ticket is for ${t.d}, not today.`, tone: "red" as const };
     if (t.inside < 1) return { msg: "Guest isn't checked in on the beach — send them to the gate first.", tone: "red" as const };
     const r = await c.query(`UPDATE flow_item SET used = used + 1 WHERE ticket_id=$1 AND item=$2 AND used < qty RETURNING qty, used`, [id, item]);

@@ -109,17 +109,33 @@ const MIGRATIONS: { id: string; sql: string }[] = [
   },
   {
     // Paid gate: a Cloudbeds ticket is only 'paid' once Cloudbeds shows the reservation fully paid.
-    // Tickets imported earlier while the reservation was not yet confirmed (never emailed, nobody admitted)
-    // go back to 'pending' (they keep their spot); the next sync confirms payment and emails them.
+    // The old importer marked EVERY active reservation 'paid' (confirmed is not the same as paid: card
+    // guarantee, deposit, pay at property). So every imported ticket for today or later that nobody has used
+    // yet goes back to 'pending' (it keeps its spot), emailed or not. cb_last_full is cleared so the next sync
+    // is a full one and re-confirms each reservation with getReservation; tickets that are paid become 'paid'
+    // again without a second email (sendTicketEmail only sends when emailed_at IS NULL).
     id: "2026-12-12-cloudbeds-paid-gate",
     sql: `INSERT INTO flow_event (ticket_id, kind, detail)
-            SELECT t.id, 'cb_pending', 'Waiting for full payment in Cloudbeds (paid check added)' FROM flow_ticket t
-            WHERE t.source='cloudbeds' AND t.status='paid' AND t.emailed_at IS NULL AND t.admitted_total=0 AND t.inside=0
-              AND EXISTS (SELECT 1 FROM flow_event e WHERE e.ticket_id=t.id AND e.kind='cb_unconfirmed');
+            SELECT t.id, 'cb_pending', 'Waiting for payment check in Cloudbeds (paid check added)' FROM flow_ticket t
+            WHERE t.source='cloudbeds' AND t.status='paid' AND t.admitted_total=0 AND t.inside=0
+              AND t.visit_date >= (now() AT TIME ZONE 'America/Jamaica')::date;
           UPDATE flow_ticket t SET status='pending', paid_at=NULL
-            WHERE t.source='cloudbeds' AND t.status='paid' AND t.emailed_at IS NULL AND t.admitted_total=0 AND t.inside=0
-              AND EXISTS (SELECT 1 FROM flow_event e WHERE e.ticket_id=t.id AND e.kind='cb_unconfirmed');
-          DELETE FROM flow_event WHERE kind='cb_unconfirmed';`,
+            WHERE t.source='cloudbeds' AND t.status='paid' AND t.admitted_total=0 AND t.inside=0
+              AND t.visit_date >= (now() AT TIME ZONE 'America/Jamaica')::date;
+          DELETE FROM flow_event WHERE kind='cb_unconfirmed';
+          DELETE FROM flow_setting WHERE key IN ('cb_last_full','cb_last_sync');`,
+  },
+  {
+    // The public concept demo's payment simulator could mark site orders 'paid' with no payment (lynk_ref
+    // 'pi_sim_…'). Those passes are void: unused ones for today or later are cancelled (spot released).
+    id: "2026-12-12-void-simulated-payments",
+    sql: `INSERT INTO flow_event (ticket_id, kind, detail)
+            SELECT t.id, 'declined', 'Void: test payment from the old demo checkout (no money taken)' FROM flow_ticket t
+            WHERE t.source<>'cloudbeds' AND t.status='paid' AND t.lynk_ref LIKE 'pi\\_sim\\_%' AND t.admitted_total=0 AND t.inside=0
+              AND t.visit_date >= (now() AT TIME ZONE 'America/Jamaica')::date;
+          UPDATE flow_ticket t SET status='declined'
+            WHERE t.source<>'cloudbeds' AND t.status='paid' AND t.lynk_ref LIKE 'pi\\_sim\\_%' AND t.admitted_total=0 AND t.inside=0
+              AND t.visit_date >= (now() AT TIME ZONE 'America/Jamaica')::date;`,
   },
 ];
 

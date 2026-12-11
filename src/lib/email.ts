@@ -33,11 +33,19 @@ function emailBaseUrl(): string {
 
 export type RenderedEmail = { subject: string; html: string; text: string; qrBase64: string };
 
-export async function renderTicketEmail(t: Ticket, items: ItemRow[], baseUrl: string): Promise<RenderedEmail> {
+/** One Cloudbeds booking with several passes: this is pass `n` of `of` for booking `booking`. */
+export type PassGroup = { n: number; of: number; booking: string };
+
+export async function renderTicketEmail(t: Ticket, items: ItemRow[], baseUrl: string, group?: PassGroup): Promise<RenderedEmail> {
   const pass = PASSES[t.pass]?.name ?? t.pass;
   const date = niceDate(t.visit_date);
   const first = t.name.trim().split(/\s+/)[0] || "there";
-  const people = `${plural(t.adults, "adult", "adults")}${t.children ? `, ${plural(t.children, "child", "children")}` : ""}`;
+  // Cloudbeds stores 1 guest per Day Pass unit, so its adult/child split means nothing: show the head count.
+  const people = t.source === "cloudbeds"
+    ? (t.pass === "family" ? "Family group (up to 4 people)" : plural(t.people, "person", "people"))
+    : `${plural(t.adults, "adult", "adults")}${t.children ? `, ${plural(t.children, "child", "children")}` : ""}`;
+  const multi = group && group.of > 1 ? group : undefined;
+  const groupNote = multi ? `This is pass ${multi.n} of ${multi.of} for booking ${multi.booking}. Each pass is emailed separately and has its own code: everyone shows their own pass at the entrance.` : "";
   const incl = items.length
     ? [...items].sort((a, b) => order(a.item) - order(b.item)).map((i) => `${i.qty} × ${(ITEMS[i.item] ?? i.item).toLowerCase()}`)
     : ["Beach entry only. Food and drinks are paid on the day."];
@@ -48,7 +56,7 @@ export async function renderTicketEmail(t: Ticket, items: ItemRow[], baseUrl: st
   const totalLabel = cb ? "Paid" : "Total paid";
   const link = baseUrl ? `${baseUrl}/ticket/${t.id}` : "";
   const qrBase64 = (await QRCode.toBuffer(t.id, { type: "png", margin: 2, width: 320, errorCorrectionLevel: "M" })).toString("base64");
-  const subject = `Your Sunny Beach Inn beach pass – ${date}`;
+  const subject = `Your Sunny Beach Inn beach pass – ${date}${multi ? ` (pass ${multi.n} of ${multi.of})` : ""}`;
 
   const row = (k: string, v: string) => `<tr><td style="padding:4px 12px 4px 0;color:#5d7380">${k}</td><td style="padding:4px 0"><b>${v}</b></td></tr>`;
   const html = `<!DOCTYPE html><html><body style="margin:0;background:#FDF3D3;font-family:Arial,Helvetica,sans-serif;color:#123B4A">
@@ -57,8 +65,9 @@ export async function renderTicketEmail(t: Ticket, items: ItemRow[], baseUrl: st
 <h1 style="font-family:'DM Serif Display',Georgia,serif;font-weight:400;font-size:26px;margin:0 0 12px;color:#123B4A">Sunny Beach Inn</h1>
 <p style="margin:0 0 12px">Hi ${esc(first)},</p>
 <p style="margin:0 0 16px">${intro}</p>
+${groupNote ? `<p style="margin:0 0 16px;padding:10px 12px;background:#FDF3D3;border-radius:8px"><b>${esc(groupNote)}</b></p>` : ""}
 <table style="border-collapse:collapse;font-size:15px;margin:0 0 12px">
-${row("Pass", esc(pass))}
+${row("Pass", esc(pass) + (multi ? ` (${multi.n} of ${multi.of})` : ""))}
 ${row("Date", esc(date))}
 ${row("People", esc(people))}
 ${row(totalLabel, esc(total))}
@@ -83,8 +92,9 @@ ${link ? `<p style="text-align:center;margin:0 0 16px"><a href="${esc(link)}" st
     `Hi ${first},`,
     ``,
     intro,
+    ...(groupNote ? [``, groupNote] : []),
     ``,
-    `Pass: ${pass}`,
+    `Pass: ${pass}${multi ? ` (${multi.n} of ${multi.of})` : ""}`,
     `Date: ${date}`,
     `People: ${people}`,
     `${totalLabel}: ${total}`,
@@ -120,7 +130,15 @@ export async function sendTicketEmail(ticketId: string): Promise<void> {
     let reason = "";
     try {
       const items = await q<ItemRow>(`SELECT * FROM flow_item WHERE ticket_id=$1 ORDER BY item`, [ticketId]);
-      const m = await renderTicketEmail(t, items, emailBaseUrl());
+      let group: PassGroup | undefined;
+      if (t.source === "cloudbeds" && t.ext_ref) {
+        const booking = t.ext_ref.split(":")[0];
+        const sib = await q<{ id: string }>(
+          `SELECT id FROM flow_ticket WHERE source='cloudbeds' AND split_part(ext_ref, ':', 1)=$1 AND status IN ('paid','pending') ORDER BY length(ext_ref), ext_ref`, [booking]);
+        const i = sib.findIndex((x) => x.id === t.id);
+        if (sib.length > 1 && i >= 0) group = { n: i + 1, of: sib.length, booking };
+      }
+      const m = await renderTicketEmail(t, items, emailBaseUrl(), group);
       const body: Record<string, unknown> = {
         from: process.env.RESEND_FROM!.trim(),
         to: [t.email],
