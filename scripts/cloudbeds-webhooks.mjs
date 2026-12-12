@@ -54,7 +54,7 @@ async function list() {
   const j = await call("GET", "getWebhooks", { propertyID: property });
   return (Array.isArray(j.data) ? j.data : []).map((w) => ({
     id: String(w.id ?? ""), event: `${w.event?.entity ?? "?"}/${w.event?.action ?? "?"}`,
-    endpoint: String(w.subscriptionData?.endpoint ?? ""), header: w.authHeader?.name ?? null,
+    endpoint: String(w.subscriptionData?.url ?? w.subscriptionData?.endpoint ?? ""), header: w.authHeader?.name ?? null,
   }));
 }
 
