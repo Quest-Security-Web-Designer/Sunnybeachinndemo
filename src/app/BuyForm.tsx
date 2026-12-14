@@ -132,10 +132,8 @@ export default function BuyForm({ today }: { today: string }) {
 
             <h3 style={{ marginTop: 28, fontSize: "1.5rem" }}>On the booking page</h3>
             <ol className="p-how">
-              <li>Tap <b>Continue to secure payment</b>. The booking page opens on <span className="p-pick">{longDate(h.date)}</span> with the <b>Day Pass</b> at the top.</li>
-              {h.preselected
-                ? <li>Your pass is already at the top: tap <b>Add</b> next to <span className="p-pick">{h.pkg}</span> (the booking page&apos;s name for the {PASSES[h.pass].name}).</li>
-                : <li>Tap <b>Add</b> next to <span className="p-pick">{h.pkg}</span> (the booking page&apos;s name for the {PASSES[h.pass].name}).{h.pkg !== PASSES.entry.cbPackage && <> If you don&apos;t see it, tap <b>View offers</b> first.</>}</li>}
+              <li>Tap <b>Continue to secure payment</b>. The booking page opens on <span className="p-pick">{longDate(h.date)}</span> {h.preselected ? "showing just your pass." : <>with the <b>Day Pass</b> at the top.</>}</li>
+              <li>Tap <b>Add</b> next to <span className="p-pick">{h.pkg}</span> (the booking page&apos;s name for the {PASSES[h.pass].name}).{!h.preselected && h.pkg !== PASSES.entry.cbPackage && <> If you don&apos;t see it, tap <b>View offers</b> first.</>}</li>
               <li>Enter your name, email and phone, and pay.</li>
             </ol>
             <p className="muted small" style={{ marginTop: 16 }}>The booking page shows a check-out date of the next day. That&apos;s normal: your pass is for {longDate(h.date)} only.</p>

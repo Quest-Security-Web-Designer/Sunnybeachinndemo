@@ -18,11 +18,16 @@ export const addDays = (d: string, n: number) => new Date(new Date(d + "T12:00:0
 export const DAY_PASS_ABBR = "DAY";
 
 /**
- * Cloudbeds' internal (private) rate plan name of each package. With rate_plan the booking engine puts that
- * package at the top of the Day Pass card, so the guest doesn't have to find it again. Only names checked on
- * the live booking page go here: a pass without one still opens on the Day Pass card.
+ * Cloudbeds' internal (private) rate plan name of each package (Rate Plans & Packages → "Rate Plan Name
+ * (Private)", case-sensitive). With room_type + rate_plan the booking engine shows only that package, so the
+ * guest just taps Add (checked for all three on the live booking page, 14 Dec 2026). If a name is renamed in
+ * Cloudbeds, update it here; a pass without a name still opens on the Day Pass card.
  */
-export const RATE_PLAN_NAME: Partial<Record<PassKey, string>> = {};
+export const RATE_PLAN_NAME: Partial<Record<PassKey, string>> = {
+  entry: "Beach Escape Day Pass",
+  day: "Sunny Experience Day Pass",
+  family: "Family Escape Day Pass",
+};
 
 /**
  * Booking-engine link with the visit date and the guest's package preselected. A Day Pass is a one-night
