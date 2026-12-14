@@ -10,7 +10,7 @@ import { q, tx, TICKET_COLS, type Ticket, type ItemRow } from "./db";
 import type { PoolClient } from "pg";
 import { todayJM, ITEMS, PASSES, booking, type PassKey } from "./passes";
 import { closedForToday, getCapacity, taken, onBeach, phaseFor, cbSettings, cbBooked, unitsFit, testMode } from "./capacity";
-import { addDays, engineChoice, engineUrl } from "./booking";
+import { addDays, engineChoice, engineUrl, RATE_PLAN_NAME } from "./booking";
 import { ensureCloudbedsFresh, syncCloudbedsNow, recheckReservation } from "./cloudbeds";
 import { revalidatePath } from "next/cache";
 
@@ -25,7 +25,7 @@ const str = (v: FormDataEntryValue | null, max = 120) => String(v ?? "").trim().
 
 const FULLY_BOOKED = "Sorry, this date is fully booked. Please pick another day.";
 
-export type Handoff = { pass: PassKey; people: number; date: string; url: string; pkg: string; qty: number; total: number; jmd: number };
+export type Handoff = { pass: PassKey; people: number; date: string; url: string; pkg: string; qty: number; total: number; jmd: number; preselected: boolean };
 export type BookingState = { error?: string; full?: boolean; closed?: boolean; handoff?: Handoff };
 
 const UNAVAILABLE = "Online booking is temporarily unavailable. Please call or WhatsApp us to book your beach day.";
@@ -56,7 +56,7 @@ export async function createOrder(_: unknown, fd: FormData): Promise<BookingStat
   if ((await taken(date)) + b.people > (await getCapacity())) return { error: FULLY_BOOKED, full: true };
   if (!unitsFit(cb, await cbBooked(date), pass, b.people)) return { error: FULLY_BOOKED, full: true };
   const c = engineChoice(pass, b.people);
-  return { handoff: { pass, people: b.people, date, url: engineUrl(date), pkg: c.pkg, qty: c.qty, total: b.total, jmd: b.jmd } };
+  return { handoff: { pass, people: b.people, date, url: engineUrl(date, pass), pkg: c.pkg, qty: c.qty, total: b.total, jmd: b.jmd, preselected: !!RATE_PLAN_NAME[pass] } };
 }
 
 /** The payment simulator is for local testing only: off unless ALLOW_SIMULATOR=1. */

@@ -12,13 +12,26 @@ export const DAY_PASS_ROOM_TYPE = "304674760831104";
 export const addDays = (d: string, n: number) => new Date(new Date(d + "T12:00:00Z").getTime() + n * 86400000).toISOString().slice(0, 10);
 
 /**
- * Booking-engine link with the visit date preselected. A Day Pass is a one-night stay in Cloudbeds terms,
- * so check-out is the next day. adults=1: each Day Pass unit takes one guest, and the guest picks the
- * quantity on the Cloudbeds page. These params were checked on the live booking page (dates and
- * guests carried over). room_type is not sent: it was never verified and could hide the Day Pass.
+ * Cloudbeds "Day Pass" accommodation abbreviation. With room_type the booking engine opens with the Day Pass
+ * card first instead of below the All Inclusive rooms (checked on the live booking page, 14 Dec 2026).
  */
-export function engineUrl(date: string): string {
-  const p = new URLSearchParams({ checkin: date, checkout: addDays(date, 1), adults: "1", kids: "0", currency: "usd" });
+export const DAY_PASS_ABBR = "DAY";
+
+/**
+ * Cloudbeds' internal (private) rate plan name of each package. With rate_plan the booking engine puts that
+ * package at the top of the Day Pass card, so the guest doesn't have to find it again. Only names checked on
+ * the live booking page go here: a pass without one still opens on the Day Pass card.
+ */
+export const RATE_PLAN_NAME: Partial<Record<PassKey, string>> = {};
+
+/**
+ * Booking-engine link with the visit date and the guest's package preselected. A Day Pass is a one-night
+ * stay in Cloudbeds terms, so check-out is the next day. adults=1: each Day Pass unit takes one guest.
+ */
+export function engineUrl(date: string, pass: PassKey): string {
+  const p = new URLSearchParams({ checkin: date, checkout: addDays(date, 1), adults: "1", kids: "0", currency: "usd", room_type: DAY_PASS_ABBR });
+  const plan = RATE_PLAN_NAME[pass];
+  if (plan) p.set("rate_plan", plan);
   return `${ENGINE_BASE}?${p.toString()}`;
 }
 

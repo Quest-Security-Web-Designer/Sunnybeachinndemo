@@ -9,6 +9,7 @@ const CLOSED_MSG = "Bookings for today have closed (entry ends at 4 PM). Please 
 const ORDER: PassKey[] = ["entry", "day", "family"];
 const UNIT: Record<PassKey, number> = { entry: ENTRY, day: DAY_PASS, family: FAMILY_PASS };
 const PER: Record<PassKey, string> = { entry: "per person, children too", day: "per person", family: "per family of 3–4" };
+const NO_REFUNDS = "All beach passes are non-refundable.";
 // One checkout = one pass: one person, or one whole family (counted as 4).
 const PEOPLE: Record<PassKey, number> = { entry: 1, day: 1, family: 4 };
 
@@ -72,18 +73,21 @@ export default function BuyForm({ today }: { today: string }) {
       </ol>
 
       {step === 1 && (
-        <ul className="p-opts">
-          {ORDER.map((k) => (
-            <li key={k} className="p-opt">
-              <h3>{PASSES[k].name}</h3>
-              <p className="p-price">{usd(UNIT[k]).replace("US", "")}<small>USD</small></p>
-              <p className="p-price-sub">{PER[k]} · {jmdFmt(booking(k, k === "family" ? 3 : 1)!.jmd)}</p>
-              <p>{PASSES[k].blurb}</p>
-              <ul className="p-inc">{["Beach entry", ...PASSES[k].includes].map((i) => <li key={i}>{i}</li>)}</ul>
-              <button type="button" className="p-btn p-btn-line" onClick={() => choose(k)}>Choose {PASSES[k].name}</button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="p-opts">
+            {ORDER.map((k) => (
+              <li key={k} className="p-opt">
+                <h3>{PASSES[k].name}</h3>
+                <p className="p-price">{usd(UNIT[k]).replace("US", "")}<small>USD</small></p>
+                <p className="p-price-sub">{PER[k]} · {jmdFmt(booking(k, k === "family" ? 3 : 1)!.jmd)}</p>
+                <p>{PASSES[k].blurb}</p>
+                <ul className="p-inc">{["Beach entry", ...PASSES[k].includes].map((i) => <li key={i}>{i}</li>)}</ul>
+                <button type="button" className="p-btn p-btn-line" onClick={() => choose(k)}>Choose {PASSES[k].name}</button>
+              </li>
+            ))}
+          </ul>
+          <p className="muted small" style={{ margin: "24px 0 0" }}>{NO_REFUNDS}</p>
+        </>
       )}
 
       {step === 2 && (
@@ -123,13 +127,15 @@ export default function BuyForm({ today }: { today: string }) {
               <dt>For</dt><dd>{h.pass === "family" ? "One family (3–4 people)" : "One person"}</dd>
               <dt>Date</dt><dd>{longDate(h.date)}</dd>
               <dt>Total</dt><dd>{usd(h.total)} <span className="muted" style={{ fontWeight: 500 }}>({jmdFmt(h.jmd)})</span></dd>
+              <dt>Refunds</dt><dd>Non-refundable</dd>
             </dl>
 
-            <h3 style={{ marginTop: 28, fontSize: "1.5rem" }}>What to pick on the booking page</h3>
+            <h3 style={{ marginTop: 28, fontSize: "1.5rem" }}>On the booking page</h3>
             <ol className="p-how">
-              <li>Tap <b>Continue to secure payment</b>. On the booking page, check that the check-in date is <span className="p-pick">{longDate(h.date)}</span> (change it if not).</li>
-              <li>Under <b>Day Pass</b>, choose <span className="p-pick">{h.pkg}</span> (just one).
-                {h.pass === "family" && <> One Family Escape covers your whole family.</>}</li>
+              <li>Tap <b>Continue to secure payment</b>. The booking page opens on <span className="p-pick">{longDate(h.date)}</span> with the <b>Day Pass</b> at the top.</li>
+              {h.preselected
+                ? <li>Your pass is already at the top: tap <b>Add</b> next to <span className="p-pick">{h.pkg}</span> (the booking page&apos;s name for the {PASSES[h.pass].name}).</li>
+                : <li>Tap <b>Add</b> next to <span className="p-pick">{h.pkg}</span> (the booking page&apos;s name for the {PASSES[h.pass].name}).{h.pkg !== PASSES.entry.cbPackage && <> If you don&apos;t see it, tap <b>View offers</b> first.</>}</li>}
               <li>Enter your name, email and phone, and pay.</li>
             </ol>
             <p className="muted small" style={{ marginTop: 16 }}>The booking page shows a check-out date of the next day. That&apos;s normal: your pass is for {longDate(h.date)} only.</p>
