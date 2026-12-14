@@ -5,10 +5,14 @@ import { getCapacity, onBeach, phaseFor, cbSettings, cbBooked, holdFrom } from "
 import { setCapacity, checkPayment, setDemoTime, clearBeachAdmin, resendEmail, syncCloudbedsAdmin, setCloudbeds } from "@/lib/actions";
 import { ensureCloudbedsFresh, cloudbedsStatus } from "@/lib/cloudbeds";
 import LiveTracker from "../LiveTracker";
+import { headers } from "next/headers";
+import { notFound } from "next/navigation";
+import { opsAuthorized } from "@/lib/opsauth";
 
 export const dynamic = "force-dynamic";
 
 export default async function Admin({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
+  if (!opsAuthorized((await headers()).get("authorization"))) notFound(); // guest data: check here too, not only in middleware
   const sp = await searchParams;
   const today = todayJM();
   const date = /^\d{4}-\d{2}-\d{2}$/.test(sp.date ?? "") ? sp.date! : today;

@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import type { Metadata } from "next";
 import { q } from "@/lib/db";
 import { todayJM } from "@/lib/passes";
 import { selfCheckout } from "@/lib/actions";
@@ -6,6 +7,7 @@ import PatronShell from "../PatronShell";
 import LeaveForm from "./LeaveForm";
 
 export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Leaving the beach", robots: { index: false, follow: false } };
 
 /** Exit-sign QR lands here. If this phone has opened its pass, it's one tap to leave. */
 export default async function Leave({ searchParams }: { searchParams: Promise<{ out?: string; code?: string }> }) {
@@ -34,7 +36,7 @@ export default async function Leave({ searchParams }: { searchParams: Promise<{ 
             ) : (
               <>
                 <h1 style={{ fontSize: "2.6rem" }}>Leaving Sunny Beach Inn?</h1>
-                <p className="muted">Enter the 6-letter code on your pass.</p>
+                <p className="muted">Enter the 6-character entry code on your pass.</p>
                 <LeaveForm />
               </>
             )}

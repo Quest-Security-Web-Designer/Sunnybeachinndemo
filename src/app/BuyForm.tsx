@@ -1,5 +1,5 @@
 "use client";
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { createOrder, type BookingState } from "@/lib/actions";
 import { PASSES, booking, usd, jmdFmt, ENTRY, DAY_PASS, FAMILY_PASS, type PassKey } from "@/lib/passes";
 
@@ -25,6 +25,7 @@ export default function BuyForm({ today }: { today: string }) {
   const [fullDate, setFullDate] = useState<string | null>(null); // a day the server said is full
   const [closedDate, setClosedDate] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  const top = useRef<HTMLDivElement>(null);
   const people = PEOPLE[pass];
   const b = booking(pass, people);
 
@@ -41,7 +42,7 @@ export default function BuyForm({ today }: { today: string }) {
 
   // Server answer: hand-off panel, or back to the date step with the right message.
   useEffect(() => {
-    if (state?.handoff) { setStep(3); window.scrollTo({ top: 0, behavior: "smooth" }); }
+    if (state?.handoff) setStep(3);
     else if (state?.full) { setStep(2); setFullDate(date); if (b) loadDays(b.people); }
     else if (state?.closed) { setStep(2); setClosedDate(date); if (b) loadDays(b.people); }
   }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -52,6 +53,13 @@ export default function BuyForm({ today }: { today: string }) {
     const first = days.find((d) => d.available);
     if (first && first.date !== date) setDate(first.date);
   }, [days, touched]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // When the step changes, bring the form's heading into view and move focus to it (phones and screen readers).
+  useEffect(() => {
+    if (step === 1) return;
+    top.current?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    top.current?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+  }, [step]);
 
   const choose = (p: PassKey) => {
     setPass(p);
@@ -65,11 +73,11 @@ export default function BuyForm({ today }: { today: string }) {
   const showHandoff = step === 3 && h && h.pass === pass && h.people === people && h.date === date;
 
   return (
-    <div className="p-book">
+    <div className="p-book" ref={top}>
       <ol className="p-steps" aria-label="Booking steps">
-        <li className={step === 1 ? "on" : "done"}><b>1</b>Choose a pass</li>
-        <li className={step === 2 ? "on" : step === 3 ? "done" : ""}><b>2</b>Choose a day</li>
-        <li className={step === 3 ? "on" : ""}><b>3</b>Pay securely</li>
+        <li className={step === 1 ? "on" : "done"}><b>1</b><span className="p-st-l">Choose a pass</span><span className="p-st-s" aria-hidden>Pass</span></li>
+        <li className={step === 2 ? "on" : step === 3 ? "done" : ""}><b>2</b><span className="p-st-l">Choose a day</span><span className="p-st-s" aria-hidden>Day</span></li>
+        <li className={step === 3 ? "on" : ""}><b>3</b><span className="p-st-l">Pay securely</span><span className="p-st-s" aria-hidden>Pay</span></li>
       </ol>
 
       {step === 1 && (
@@ -78,7 +86,7 @@ export default function BuyForm({ today }: { today: string }) {
             {ORDER.map((k) => (
               <li key={k} className="p-opt">
                 <h3>{PASSES[k].name}</h3>
-                <p className="p-price">{usd(UNIT[k]).replace("US", "")}<small>USD</small></p>
+                <p className="p-price">{usd(UNIT[k])}</p>
                 <p className="p-price-sub">{PER[k]} · {jmdFmt(booking(k, k === "family" ? 3 : 1)!.jmd)}</p>
                 <p>{PASSES[k].blurb}</p>
                 <ul className="p-inc">{["Beach entry", ...PASSES[k].includes].map((i) => <li key={i}>{i}</li>)}</ul>
@@ -95,7 +103,7 @@ export default function BuyForm({ today }: { today: string }) {
           <input type="hidden" name="pass" value={pass} />
           <input type="hidden" name="people" value={people} />
           <input type="hidden" name="date" value={date} />
-          <h2 style={{ marginBottom: ".2em" }}>{PASSES[pass].name}</h2>
+          <h2 tabIndex={-1} style={{ marginBottom: ".2em" }}>{PASSES[pass].name}</h2>
           <p className="muted" style={{ margin: 0 }}>{PASSES[pass].price}</p>
 
           <p className="muted small" style={{ margin: "8px 0 0" }}>{pass === "family"
@@ -120,7 +128,7 @@ export default function BuyForm({ today }: { today: string }) {
       {step === 3 && showHandoff && h && (
         <div style={{ maxWidth: 640 }}>
           <div className="p-panel" aria-labelledby="almost">
-            <h2 id="almost">Almost done</h2>
+            <h2 id="almost" tabIndex={-1}>Almost done</h2>
             <p className="lead" style={{ marginBottom: 20 }}>Your day is available. Finish your booking on the hotel&apos;s secure booking page.</p>
             <dl className="p-sum">
               <dt>Pass</dt><dd>{PASSES[h.pass].name}</dd>
@@ -137,6 +145,7 @@ export default function BuyForm({ today }: { today: string }) {
               <li>Enter your name, email and phone, and pay.</li>
             </ol>
             <p className="muted small" style={{ marginTop: 16 }}>The booking page shows a check-out date of the next day. That&apos;s normal: your pass is for {longDate(h.date)} only.</p>
+            {h.pass === "family" && <p className="muted small" style={{ marginTop: 8 }}>The booking page also shows 1 guest. That&apos;s normal too: one Family Escape covers your whole group of 3 or 4. Please don&apos;t change the number of guests.</p>}
 
             <a className="p-btn p-btn-sun p-btn-block p-btn-big" href={h.url} style={{ marginTop: 20 }}>Continue to secure payment</a>
             <div className="p-note">

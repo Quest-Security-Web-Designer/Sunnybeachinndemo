@@ -13,9 +13,9 @@
  * delete: removes every subscription (any event) pointing at the URL.
  *
  * After register, run `list`: each line must say "header X-SBI-Webhook". Then make one real booking and check the
- * server log shows the webhook answered 200 (not 401). If Cloudbeds turns out not to send the header, re-run
- * register with --token-in-url: the secret then also travels as ?token=<secret> on the URL (the server accepts
- * either). This script never prints the secret (it shows token=***).
+ * server log shows the webhook answered 200 (not 401). The secret is only ever sent in the header, never in the URL
+ * (the server no longer accepts ?token=); register also replaces any old subscription whose URL carried ?token=.
+ * This script never prints the secret (it shows token=***).
  */
 const API = "https://api.cloudbeds.com/api/v1.2/";
 const EVENTS = [["reservation", "created"], ["reservation", "status_changed"]];
@@ -24,8 +24,7 @@ const HEADER = "X-SBI-Webhook";
 const key = process.env.CLOUDBEDS_API_KEY?.trim();
 const property = process.env.CLOUDBEDS_PROPERTY_ID?.trim() || "240736962195648";
 const args = process.argv.slice(2);
-const tokenInUrl = args.includes("--token-in-url");
-const [mode, url] = args.filter((a) => a !== "--token-in-url");
+const [mode, url] = args;
 
 function die(msg) { console.error(msg); process.exit(1); }
 const secretEnv = process.env.CLOUDBEDS_WEBHOOK_SECRET?.trim();
@@ -34,7 +33,7 @@ const hide = (s) => {
   for (const v of [key, secretEnv, secretEnv && encodeURIComponent(secretEnv)]) if (v) out = out.split(v).join("***");
   return out.replace(/([?&]token=)[^&\s]*/g, "$1***");
 };
-/** The registered URL without its ?token= part, to match subscriptions with or without it. */
+/** The registered URL without any old ?token= part, so subscriptions registered that way are matched and replaced. */
 const bare = (u) => { try { const x = new URL(u); x.searchParams.delete("token"); return x.toString(); } catch { return String(u); } };
 
 async function call(method, path, params) {
@@ -72,8 +71,7 @@ if (mode === "list") {
   const base = bare(needUrl());
   const secret = secretEnv;
   if (!secret) die("Set CLOUDBEDS_WEBHOOK_SECRET (the same value as on the server).");
-  let endpoint = base;
-  if (tokenInUrl) { const x = new URL(base); x.searchParams.set("token", secret); endpoint = x.toString(); }
+  const endpoint = base;
   const existing = await list();
   for (const [object, action] of EVENTS) {
     for (const w of existing.filter((x) => bare(x.endpoint) === base && x.event === `${object}/${action}`)) {
@@ -93,5 +91,5 @@ if (mode === "list") {
     console.log(`Deleted ${w.event} subscription ${w.id}`);
   }
 } else {
-  die("Usage: node scripts/cloudbeds-webhooks.mjs list | register <url> [--token-in-url] | delete <url>");
+  die("Usage: node scripts/cloudbeds-webhooks.mjs list | register <url> | delete <url>");
 }

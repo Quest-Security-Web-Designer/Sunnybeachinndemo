@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import type { Metadata } from "next";
 import { q, TICKET_COLS, type Ticket } from "@/lib/db";
 import { simApprove, simDecline, checkPayment } from "@/lib/actions";
 import { confirmPayment } from "@/lib/payments";
@@ -6,6 +7,7 @@ import { stripeEnabled } from "@/lib/stripe";
 import { PASSES, money, quote, price, usd, jmdTotal } from "@/lib/passes";
 
 export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Payment", robots: { index: false, follow: false } };
 
 export default async function Pay({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ declined?: string; full?: string; closed?: string; cancelled?: string; checked?: string }> }) {
   // Our own checkout is retired (guests pay on the hotel's Cloudbeds booking engine). The simulator

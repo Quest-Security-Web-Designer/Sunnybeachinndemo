@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "html5-qrcode": "2.3.8",
-    "next": "15.5.9",
+    "next": "15.5.29",
     "pg": "^8.13.1",
     "qrcode": "^1.5.4",
     "react": "19.1.1",

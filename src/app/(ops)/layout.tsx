@@ -1,10 +1,15 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { headers } from "next/headers";
+import { notFound } from "next/navigation";
+import { opsAuthorized } from "@/lib/opsauth";
 
-export const metadata: Metadata = { title: "Sunny Beach Inn — staff", robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: { absolute: "Staff | Sunny Beach Inn" }, robots: { index: false, follow: false } };
 
 /** Staff, kitchen and admin screens keep their original look (old header + CSS classes in globals.css). */
-export default function OpsLayout({ children }: { children: React.ReactNode }) {
+export default async function OpsLayout({ children }: { children: React.ReactNode }) {
+  // Defence in depth: the middleware already asks for the staff password; never rely on it alone.
+  if (!opsAuthorized((await headers()).get("authorization"))) notFound();
   return (
     <div className="ops">
       <header className="top">

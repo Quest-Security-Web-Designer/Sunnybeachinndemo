@@ -137,6 +137,18 @@ const MIGRATIONS: { id: string; sql: string }[] = [
             WHERE t.source<>'cloudbeds' AND t.status='paid' AND t.lynk_ref LIKE 'pi\\_sim\\_%' AND t.admitted_total=0 AND t.inside=0
               AND t.visit_date >= (now() AT TIME ZONE 'America/Jamaica')::date;`,
   },
+  {
+    // Only Cloudbeds takes money. Every other 'paid' pass came from the retired demo checkout (simulator
+    // 'LYNK-'/'SIM-'/'pi_sim_' refs, Stripe test mode): unused ones for today or later are void (spot released).
+    id: "2026-12-14-void-non-cloudbeds-paid",
+    sql: `INSERT INTO flow_event (ticket_id, kind, detail)
+            SELECT t.id, 'declined', 'Void: not a Cloudbeds booking (old demo checkout, no money taken)' FROM flow_ticket t
+            WHERE t.source<>'cloudbeds' AND t.status='paid' AND t.admitted_total=0 AND t.inside=0
+              AND t.visit_date >= (now() AT TIME ZONE 'America/Jamaica')::date;
+          UPDATE flow_ticket t SET status='declined'
+            WHERE t.source<>'cloudbeds' AND t.status='paid' AND t.admitted_total=0 AND t.inside=0
+              AND t.visit_date >= (now() AT TIME ZONE 'America/Jamaica')::date;`,
+  },
 ];
 
 async function migrate() {

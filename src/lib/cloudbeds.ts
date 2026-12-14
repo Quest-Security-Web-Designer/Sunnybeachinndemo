@@ -3,7 +3,7 @@ import { after } from "next/server";
 import type { PoolClient } from "pg";
 import { q, tx, newRef } from "./db";
 import { quote, todayJM, jmdSum, ENTRY, DAY_PASS, FAMILY_PASS, type PassKey } from "./passes";
-import { getCapacity, phaseFor, taken, cbSettings, LAST_ENTRY } from "./capacity";
+import { getCapacity, phaseFor, taken, LAST_ENTRY } from "./capacity";
 import { emailTicketIfNeeded } from "./email";
 
 /*
@@ -67,6 +67,8 @@ export type CbLine = {
   extRef: string; reservationID: string; active: boolean; cbStatus: string;
   pass: PassKey; known: boolean; rateLabel: string;
   adults: number; children: number; people: number; items: Record<string, number>;
+  /** Guests Cloudbeds lists on the unit (adults + children). Admission comes from the package, not from this. */
+  cbGuests: number;
   visitDate: string; total: number; jmd: number | null;
   name: string; email: string; phone: string; createdLocal: string | null;
 };
@@ -128,8 +130,12 @@ export function linesFor(res: CbReservation): CbLine[] {
   return order.map(({ r }, i) => {
     const { pass, known } = planFor(r);
     let a = n0(r.adults), c = n0(r.children);
-    if (pass === "family") { a = Math.min(4, Math.max(1, a)); c = 4 - a; } // count a Family unit as 4 (staff admit up to 4)
-    else if (a + c < 1) a = 1; // Entry: everyone pays the same, a unit for one child is 1 person
+    const cbGuests = a + c;
+    // One unit = one pass, sized by the package (not by Cloudbeds' adults/children): Family admits 4,
+    // Beach Escape and Sunny Experience admit 1. A unit for one child stays "1 child" (same price).
+    if (pass === "family") { a = Math.min(4, Math.max(1, a)); c = 4 - a; }
+    else if (a >= 1 || c < 1) { a = 1; c = 0; }
+    else { a = 0; c = 1; }
     const qq = quote({ pass, adults: a, children: c });
     const people = qq?.people ?? a + c;
     const list = qq?.total ?? (pass === "entry" ? ENTRY * people : pass === "family" ? FAMILY_PASS : DAY_PASS * people);
@@ -145,7 +151,7 @@ export function linesFor(res: CbReservation): CbLine[] {
       extRef: `${rid}:${bySub ? subs[i] : i + 1}`, reservationID: rid, cbStatus: status,
       active: ACTIVE.has(status) && roomStatus !== "canceled" && roomStatus !== "no_show",
       pass, known, rateLabel: clean(r.ratePlanNamePublic || r.rateName || r.rateID || r.ratePlanID || "?", 60),
-      adults: a, children: c, people, items: qq?.items ?? {},
+      adults: a, children: c, people, items: qq?.items ?? {}, cbGuests,
       visitDate: clean(r.roomCheckIn || res.reservationCheckIn || res.startDate, 10),
       total, jmd: qq && total === qq.total ? jmdSum(qq.lineItems) : null,
       name, email: /^\S+@\S+\.\S+$/.test(email) ? email : "", phone, createdLocal: res.dateCreated ? clean(res.dateCreated, 19) : null,
@@ -190,7 +196,8 @@ type Existing = { id: string; status: string; d: string; pass: PassKey; adults: 
  * became paid (with an email address) are added to res.toEmail.
  */
 async function applyLine(l: CbLine, res: ApplyResult, today: string, paidState: boolean | null): Promise<string | null> {
-  const paid = paidState === true;
+  // A rate plan we don't know is never admissible: it stays 'pending' (no QR) with an admin alert until it is mapped.
+  const paid = paidState === true && l.known;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(l.visitDate)) { res.skipped++; return null; }
   return tx(async (c) => {
     const [ex0] = (await c.query(`SELECT to_char(visit_date,'YYYY-MM-DD') d FROM flow_ticket WHERE ext_ref=$1`, [l.extRef])).rows as { d: string }[];
@@ -209,6 +216,8 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string, paidState: 
       if (paid) {
         await ev(c, id, "paid", `Imported from Cloudbeds ${l.reservationID} (paid in full)`);
         if (l.email) res.toEmail.push(id);
+      } else if (!l.known) {
+        await ev(c, id, "cb_pending", `Imported from Cloudbeds ${l.reservationID} with an unknown rate plan (${l.rateLabel}) — on hold, no QR, until the plan is mapped`);
       } else {
         await ev(c, id, "cb_pending", `Imported from Cloudbeds ${l.reservationID} (${l.cbStatus || "status unknown"}) — waiting for full payment; spot held, no QR yet`);
       }
@@ -248,12 +257,14 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string, paidState: 
       await c.query(`UPDATE flow_ticket SET status='paid', paid_at=now() WHERE id=$1`, [ex.id]);
       await ev(c, ex.id, "paid", `Payment confirmed in Cloudbeds ${l.reservationID} (paid in full)`);
       nowPaid = true;
-    } else if (ex.status === "paid" && paidState === false && l.visitDate >= today) {
+    } else if (ex.status === "paid" && (paidState === false || !l.known) && l.visitDate >= today) {
+      const why = l.known ? "now shows money owing" : `moved to an unknown rate plan (${l.rateLabel})`;
       if (admitted) {
-        res.alerts += await alertOnce(c, ex.id, `Cloudbeds ${l.reservationID} now shows money owing but guest was already admitted — check`);
+        res.alerts += await alertOnce(c, ex.id, `Cloudbeds ${l.reservationID} ${why} but guest was already admitted — check`);
       } else {
         await c.query(`UPDATE flow_ticket SET status='pending', paid_at=NULL WHERE id=$1`, [ex.id]);
-        await ev(c, ex.id, "cb_pending", `Cloudbeds ${l.reservationID} now shows money owing — pass on hold until paid (spot kept)`);
+        await ev(c, ex.id, "cb_pending", `Cloudbeds ${l.reservationID} ${why} — pass on hold (spot kept)`);
+        if (!l.known) res.alerts += await alertOnce(c, ex.id, `Unknown Cloudbeds rate plan — check (${l.rateLabel})`);
         changed = true;
       }
     }
@@ -285,11 +296,9 @@ async function applyLine(l: CbLine, res: ApplyResult, today: string, paidState: 
   });
 }
 
-/** The hold counts each unsold non-Family unit as `unitPeople`; flag a Cloudbeds unit that carries more. */
+/** Each unit admits its package size (Entry/Day 1, Family 4); flag a Cloudbeds unit that lists more guests than that. */
 async function unitAlert(c: PoolClient, id: string, l: CbLine, res: ApplyResult) {
-  if (l.pass === "family") return;
-  const per = (await cbSettings(c)).unitPeople;
-  if (l.people > per) res.alerts += await alertOnce(c, id, `Cloudbeds sold ${l.people} people on one ${l.rateLabel} unit (hold assumes ${per}) — check capacity and the rate's occupancy limit in Cloudbeds`);
+  if (l.cbGuests > l.people) res.alerts += await alertOnce(c, id, `Cloudbeds lists ${l.cbGuests} guests on one ${l.rateLabel} unit; the pass admits ${l.people} — check what was paid and the rate's occupancy limit in Cloudbeds`);
 }
 
 /** A reservation's paid/pending tickets whose room line is gone (room removed, or no longer a Day Pass room): release them. */
@@ -362,13 +371,17 @@ export async function applyReservations(list: CbReservation[], opts: { email?: b
         `SELECT ext_ref, status, pass, people, total, (admitted_total > 0 OR inside > 0) used FROM flow_ticket WHERE ext_ref = ANY($1::text[])`,
         [live.map((l) => l.extRef)])).map((x) => [x.ext_ref, x]));
       const inWindow = (l: CbLine) => /^\d{4}-\d{2}-\d{2}$/.test(l.visitDate) && l.visitDate >= today && l.visitDate <= addDays(today, WINDOW_DAYS);
-      const mayBecomePaid = live.some((l) => { const x = st.get(l.extRef); return x ? x.status !== "paid" : inWindow(l); });
+      const mayBecomePaid = live.some((l) => { if (!l.known) return false; const x = st.get(l.extRef); return x ? x.status !== "paid" : inWindow(l); });
       const paidChanged = live.some((l) => { const x = st.get(l.extRef); return !!x && x.status === "paid" && !x.used && (x.pass !== l.pass || x.people !== l.people || x.total !== l.total); });
       const hasPaid = live.some((l) => st.get(l.extRef)?.status === "paid");
       if (!mayBePaid(r)) {
         // The list already shows it isn't paid. checked_out says nothing about money: leave paid tickets alone.
         paid = String(r.status ?? "") === "checked_out" && hasPaid ? null : false;
       } else if (mayBecomePaid || paidChanged) {
+        paid = await checker.check(rid);
+      } else if (hasPaid && r.balance === undefined && r.balanceDetailed === undefined && live.some((l) => l.visitDate >= today)) {
+        // The list carried no money fields, so it can't show a refund or new balance: ask, so an unused paid
+        // pass can go back to 'pending' (admitted passes are never changed, only flagged).
         paid = await checker.check(rid);
       }
     }

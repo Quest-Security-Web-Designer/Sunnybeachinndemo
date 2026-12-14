@@ -1,4 +1,7 @@
+import type { Metadata } from "next";
 import PatronShell from "./PatronShell";
+
+export const metadata: Metadata = { title: "Page not found" }; // Next already adds noindex to 404s
 
 export default function NotFound() {
   return (

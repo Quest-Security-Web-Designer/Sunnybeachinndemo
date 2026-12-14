@@ -62,9 +62,13 @@ export async function createOrder(_: unknown, fd: FormData): Promise<BookingStat
 /** The payment simulator is for local testing only: off unless ALLOW_SIMULATOR=1. */
 export async function simulatorAllowed() { return testMode(); }
 
-/** A pass "paid" by the old demo checkout's payment simulator: no money was taken, so it is never valid on the live site. */
-const simulatedPaid = (t: { source: string; lynk_ref: string | null }) => t.source !== "cloudbeds" && !!t.lynk_ref?.startsWith("pi_sim_") && !testMode();
-const SIMULATED = "NOT VALID — test payment from the old demo checkout, no money was taken. Do not admit.";
+/**
+ * Only Cloudbeds collects money: a pass marked 'paid' by anything else (the old demo checkout, its payment
+ * simulator, its Stripe test path) was never paid on the live site, so it is never admitted or served.
+ * Local testing (ALLOW_SIMULATOR=1) is the only exception.
+ */
+const simulatedPaid = (t: { source: string; lynk_ref: string | null }) => t.source !== "cloudbeds" && !testMode();
+const SIMULATED = "NOT VALID — not a Cloudbeds booking (test payment from the old demo checkout), no money was taken. Do not admit.";
 
 export async function simApprove(fd: FormData) { return simResult(fd, true); }
 export async function simDecline(fd: FormData) { return simResult(fd, false); }
@@ -113,7 +117,7 @@ export type ScanView = {
   items?: { item: string; label: string; qty: number; used: number }[];
 };
 
-async function resolve(raw: string): Promise<string | null> {
+async function resolve(raw: string, opt: { reservation?: boolean } = {}): Promise<string | null> {
   const s = raw.trim();
   const m = s.match(/\/ticket\/([A-Za-z0-9_-]{22})/);
   if (m) return m[1];
@@ -124,7 +128,7 @@ async function resolve(raw: string): Promise<string | null> {
     return r?.id ?? null;
   }
   // Cloudbeds reservation number (e.g. 65J0M3AG69): its first pass, today's first.
-  if (/^[A-Z0-9]{8,16}$/.test(ref)) {
+  if (opt.reservation !== false && /^[A-Z0-9]{8,16}$/.test(ref)) {
     const [r] = await q<{ id: string }>(
       `SELECT id FROM flow_ticket WHERE source='cloudbeds' AND upper(split_part(ext_ref, ':', 1))=$1
        ORDER BY (visit_date=$2::date) DESC, (status='paid') DESC, length(ext_ref), ext_ref LIMIT 1`, [ref, todayJM()]);
@@ -241,11 +245,17 @@ export async function selfCheckout(fd: FormData) {
   redirect(fromSign ? `/leave?out=${r.ok ? "1" : "0"}` : `/ticket/${id}?out=${r.ok ? "1" : "0"}`);
 }
 
+/** Exit-sign self check-out (no login): one answer for every failure, so it can't be used to test whether a code exists. */
+const LEAVE_FAILED = "We couldn't check out that code. Check the code on your pass, or see security at the gate.";
 export async function leaveByCode(_: unknown, fd: FormData): Promise<{ ok?: boolean; msg?: string }> {
   const raw = str(fd.get("code"), 80);
-  const id = await resolve(raw);
-  if (!id) return { ok: false, msg: "Code not found. Check the code on your pass and try again." };
-  return selfOut(id, int(fd.get("n")), "self check-out (exit sign)");
+  const n = int(fd.get("n"));
+  if (!Number.isInteger(n) || n < 1 || n > 50) return { ok: false, msg: "Pick how many are leaving." };
+  // Pass link/QR (22-char id) or the 6-character code on the pass only: never a Cloudbeds reservation number.
+  const id = await resolve(raw, { reservation: false });
+  if (!id) return { ok: false, msg: LEAVE_FAILED };
+  const r = await selfOut(id, n, "self check-out (exit sign)");
+  return r.ok ? r : { ok: false, msg: LEAVE_FAILED };
 }
 
 /** Security counts people walking out without scanning. Keeps the headcount accurate. */

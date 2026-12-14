@@ -14,9 +14,11 @@ function sameText(a: string, b: string): boolean {
 export function opsAuthorized(authorization: string | null | undefined): boolean {
   if (process.env.ALLOW_SIMULATOR === "1") return true;
   const pw = process.env.OPS_PASSWORD?.trim();
-  if (!pw || !authorization?.startsWith("Basic ")) return false;
+  // Scheme is case-insensitive (RFC 7235); credentials are UTF-8 (RFC 7617). atob/TextDecoder work on the Edge runtime.
+  const m = authorization?.match(/^basic\s+(\S+)\s*$/i);
+  if (!pw || !m) return false;
   let decoded = "";
-  try { decoded = atob(authorization.slice(6).trim()); } catch { return false; }
+  try { decoded = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(m[1]), (ch) => ch.charCodeAt(0))); } catch { return false; }
   const i = decoded.indexOf(":");
   return i >= 0 && sameText(decoded.slice(i + 1), pw);
 }

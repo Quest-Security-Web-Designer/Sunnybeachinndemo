@@ -42,7 +42,7 @@
 .sbi .p-btn-line:hover{background:var(--ink);color:#fff}
 .sbi .p-btn-line-light{background:transparent;color:#fff;border-color:#fff}
 .sbi .p-btn-line-light:hover{background:#fff;color:var(--ink)}
-.sbi .p-btn-sm{min-height:40px;padding:0 16px;font-size:.95rem}
+.sbi .p-btn-sm{min-height:44px;padding:0 16px;font-size:.95rem}
 .sbi .p-btn-block{display:flex;width:100%}
 .sbi .p-btn-big{min-height:60px;font-size:1.1rem}
 .sbi .p-btn:disabled{opacity:.45;cursor:not-allowed}
@@ -63,6 +63,11 @@
 .p-steps li.on{color:var(--ink);font-weight:600}
 .p-steps li.on b{background:var(--ink);border-color:var(--ink);color:#fff}
 .p-steps li.done b{background:var(--sun);border-color:var(--sun);color:var(--ink)}
+.p-book{scroll-margin-top:96px}
+.p-book h2[tabindex="-1"]:focus{outline:none}
+@media (max-width:480px){.p-steps{gap:8px 12px;font-size:.85rem}.p-steps li{white-space:nowrap;gap:6px}.p-steps b{width:24px;height:24px}}
+.p-st-s{display:none}
+@media (max-width:400px){.p-st-s{display:inline}.p-st-l{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
 
 /* Pass options (like the hotel's .opts) */
 .p-opts{list-style:none;margin:0;padding:0;display:grid;gap:40px;grid-template-columns:1fr}

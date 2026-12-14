@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import QRCode from "qrcode";
+import type { Metadata } from "next";
 import { q, TICKET_COLS, type Ticket, type ItemRow } from "@/lib/db";
 import { PASSES, ITEMS, money, todayJM } from "@/lib/passes";
 import { selfCheckout } from "@/lib/actions";
@@ -7,6 +8,7 @@ import PatronShell, { TEL, PHONE, WHATSAPP } from "../../PatronShell";
 import Remember from "./Remember";
 
 export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Your beach pass", robots: { index: false, follow: false } };
 
 const longDate = (d: string) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 
@@ -18,6 +20,8 @@ export default async function TicketPage({ params, searchParams }: { params: Pro
   // Passes come from Cloudbeds bookings. Old test tickets from the retired site checkout only show when the simulator is on.
   if (!t || (t.source !== "cloudbeds" && process.env.ALLOW_SIMULATOR?.trim() !== "1")) notFound();
 
+  // A family pass is stored as 4 people but may be a family of 3: say "up to 4", as the email does.
+  const who = t.pass === "family" ? "Family (up to 4 people)" : `${t.people} ${t.people === 1 ? "person" : "people"}`;
   if (t.status !== "paid") {
     const pending = t.status === "pending";
     return (
@@ -32,7 +36,7 @@ export default async function TicketPage({ params, searchParams }: { params: Pro
               ) : (
                 <p className="lead" style={{ margin: "0 auto" }}>This pass is no longer valid. If you think this is a mistake, please contact us.</p>
               )}
-              <p className="muted" style={{ marginTop: 20 }}>{PASSES[t.pass].name} · {t.people} {t.people === 1 ? "person" : "people"} · {longDate(t.visit_date)}</p>
+              <p className="muted" style={{ marginTop: 20 }}>{PASSES[t.pass].name} · {who} · {longDate(t.visit_date)}</p>
               <p className="small muted">Questions? Call <a href={TEL}>{PHONE}</a> or <a href={WHATSAPP} target="_blank" rel="noopener">WhatsApp us</a>.</p>
             </div>
           </div>
@@ -64,7 +68,7 @@ export default async function TicketPage({ params, searchParams }: { params: Pro
           <div className="p-panel p-center">
             <span className="p-pill paid">PAID</span>
             <h1 style={{ fontSize: "2.6rem", marginTop: 14 }}>{PASSES[t.pass].name}</h1>
-            <p style={{ margin: 0, fontWeight: 600 }}>{t.name} · {t.people} {t.people === 1 ? "person" : "people"}</p>
+            <p style={{ margin: 0, fontWeight: 600 }}>{t.name} · {who}</p>
             <p className="muted" style={{ margin: "4px 0 0" }}>{longDate(t.visit_date)}</p>
             <div className="p-qr" dangerouslySetInnerHTML={{ __html: svg }} />
             <p className="muted small" style={{ margin: "0 0 6px" }}>Your entry code</p>
@@ -85,7 +89,7 @@ export default async function TicketPage({ params, searchParams }: { params: Pro
               <p>Show this QR code (or tell staff your code <b>{t.ref}</b>) at the entrance. Staff scan the same code when they hand over anything included.</p>
               <p>Entry until 4 PM. The beach closes at 5 PM. No outside food or drinks.</p>
             </div>
-            <p className="muted small" style={{ marginTop: 14, marginBottom: 0 }}>Entered {t.admitted_total} of {t.people} · Left {t.left_total}</p>
+            <p className="muted small" style={{ marginTop: 14, marginBottom: 0 }}>Entered {t.admitted_total} of {t.pass === "family" ? "up to 4" : t.people} · Left {t.left_total}</p>
           </div>
         </div>
       </main>
